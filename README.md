@@ -325,3 +325,15 @@ tests/         232 assertions, no test framework needed
   `.gif`/`.apng` work now; skarla writes them itself.
 - The installed **Blender 5.2.2 is arm64-only and this is an Intel i7-9750H**,
   so it cannot run. The x86_64 build is needed for the photoreal tier.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Commercial
+use is permitted, and the licence carries an explicit patent grant.
+
+Dependencies are few and permissive: NumPy (BSD-3-Clause) and Pillow (MIT-CMU)
+are required, OpenCV (Apache-2.0) is optional and every import of it is guarded
+with a pure-NumPy fallback. ffmpeg, Swift and `say` are invoked as separate
+processes and are never bundled. [THIRD-PARTY.md](THIRD-PARTY.md) records the
+full audit, including the codec-patent notes that apply to distributing encoded
+video rather than to this source.
