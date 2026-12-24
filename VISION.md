@@ -1,0 +1,182 @@
+# skarla — vision and roadmap
+
+What this is meant to become, written down so it does not get lost between
+sessions. Status is honest: **done** means built and tested in this repo.
+
+---
+
+## The thesis
+
+Video is an encoding of images in motion with sound. A model can author that
+directly — no diffusion — provided two things are true:
+
+1. **Authoring happens where meaning lives.** Not in H.264 bytes (CABAC-coded
+   DCT residuals and motion vectors, where no byte means "the circle"), but one
+   layer up: code that produces pixels. Entropy coding is solved and delegated.
+2. **Verification happens by measurement, not by looking.** Vision calls are the
+   expensive operation. Numbers are free. An agent should measure first and look
+   only to judge craft.
+
+This is the cost advantage over diffusion, and it is not small:
+
+| | diffusion | skarla |
+|---|---|---|
+| cost per second | GPU-minutes | CPU-milliseconds |
+| same input → same output | no | bit-exact |
+| "move it 8px left" | re-roll and hope | change an 8 |
+| text renders correctly | often not | always |
+| verify correctness | look at it | measure it |
+| edit one element | impossible | it's a variable |
+
+---
+
+## Architecture: three renderers, one API
+
+```
+            author in code  ·  verify by measurement
+                            │
+   ┌────────────────────────┼────────────────────────┐
+   │                        │                        │
+canvas2d                 soft3d                  blender
+own, instant          own, no deps            Cycles · EEVEE
+motion graphics       stylised / anime            photoreal
+titles, data          toon shading            characters, fur, GI
+   DONE                    DONE                    PLANNED
+```
+
+The verification layer (`probe`, `track`, `ingest`, `compare`) is
+backend-agnostic. That layer is the genuinely novel part.
+
+---
+
+## Status by capability
+
+### Done
+
+| capability | module | notes |
+|---|---|---|
+| 2D vector canvas, antialiased | `canvas.py` | 20+ primitives, layers, blur, glow, text |
+| Timeline as a pure function of `t` | `anim.py` | keyframes, tweens, 25 easings, stagger |
+| **Own GIF89a encoder with own LZW** | `codec/gif.py` | verified against Pillow incl. dictionary-reset path |
+| **Own PNG/APNG writer** | `codec/apng.py` | adaptive scanline filters, bit-exact lossless |
+| MP4/WebM/ProRes export | `codec/ffmpeg.py` | rawvideo pipe; needs ffmpeg installed |
+| 3D software renderer | `three.py` | z-buffer, perspective-correct, Lambert/Blinn-Phong/rim/toon, analytic normals |
+| Vectorised rasteriser | `three.py` | 9× faster, verified identical to reference impl |
+| Procedural noise | `noise.py` | value, fBm, turbulence, ridged |
+| Cinematic post chain | `post.py` | ACES/filmic tonemap, DOF from z-buffer, bloom, CA, vignette, grain, lift/gamma/gain |
+| **Cheap verification** | `inspect.py` | `probe` catches blank/static/clipped/flat for ~zero cost |
+| **Numeric computer vision** | `vision.py` | colour tracking, path length, speed, occupancy, assertions |
+| Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
+| Audio synthesis | `audio.py` | oscillators, ADSR, filters, delay, reverb, limiter |
+| **Own RIFF/WAV writer** | `audio.py` | 16/24/32-bit, hand-built header |
+| Speech, natural + exact modes | `voice.py` | 177 system voices; continuous read for prosody, per-word for exact timings |
+| **Voice measurement** | `voiceprint.py` | pitch (octave-robust), range, cadence, pauses, timbre, loudness |
+| **Delivery matching** | `voiceprint.py` | picks the closest voice then fits `pbas`/`pmod`/`rate`; reports pinned controls |
+| **Audio out of video** | `voiceprint.py` | AVFoundation or ffmpeg; a reference voice straight from footage |
+| Visemes / lip sync | `voice.py` | mouth shapes driven from the narration |
+| From-scratch voice | `voice.py` | glottal source + formant filter, no dependencies |
+| Audio measurement | `inspect.py` | LUFS, peak, crest, clipping, spectrogram as contact sheet |
+| **Video ingestion** | `ingest.py` | decode any video, shot detection, palette, grade, grain, DOF, camera motion |
+| **Style profiles** | `ingest.py` | reference look → JSON → skarla parameters |
+| **Scene scaffolding** | `ingest.py` | profile → runnable scene already matched |
+| **Numeric matching + autotune** | `ingest.py` | score vs reference, directed advice, automatic convergence |
+| **Still image → motion (2.5D)** | `image2motion.py` | OS subject matte, confidence-weighted depth, guided filter, pyramid hole fill, parallax, water |
+| **Subject matting + face landmarks** | `_matte.swift` | macOS Vision: foreground instances, pupils, lip contours — local, free, no model download |
+| **Physical camera model** | `camera.py` | lens/sensor/shutter; AoV, DOF, hyperfocal, EV, cos⁴ vignetting, photon-statistics noise — checked against published tables |
+| **Motion blur + rolling shutter** | `camera.py` | the shutter integral over `f(t)`, accumulated in linear light; row-time readout skew |
+| **Offline/online quality ladder** | `camera.py` | thumb→draft→preview→final, four orders of magnitude apart |
+| **Encode preflight** | `encode_qc.py` | chroma-subsampling damage, gradient banding, ITU-T P.910 SI/TI rate advice — no encode needed |
+| **Consented avatar** | `avatar.py` + `_face.swift` | concatenative: your own frames re-timed to new words by a Viterbi pass; blinks from your own blinks |
+| **Binary inspector** | `bitstream.py` | MP4 atoms, GIF blocks, PNG chunks + CRC, RIFF, H.264 NALs, hex |
+| **MCP server** | `mcp_server.py` | 26 tools over stdio JSON-RPC, stdlib only |
+| **Ollama connector** | `ollama_agent.py` | local models drive the same tools, no API cost |
+| Live preview | `server.py` + `web/` | hot reload, scrub, step, thirds grid |
+| CLI | `cli.py` | render, sheet, probe, track, frame, preview, ingest, i2m, camera, preflight, avatar, compare, bits, info |
+
+### Next (highest value first)
+
+| # | feature | why | difficulty |
+|---|---|---|---|
+| 1 | **Shadow mapping** | largest remaining realism gap; objects currently float | medium — depth pass per light, machinery already exists |
+| 2 | **Sky & atmosphere** | backgrounds are flat; every exterior shot suffers | easy |
+| 3 | **Rust render core** | 2.9s/frame → target <0.2s; frames are pure functions so they parallelise perfectly | hard but mechanical |
+| 4 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop | medium |
+| 5 | **Timeline / NLE layer** | multi-shot sequences, cuts, transitions, audio sync — the Premiere-shaped part | medium |
+| 6 | **Motion blur** | sub-frame sampling; trivial given pure-function frames | easy |
+| 7 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
+| 8 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
+| 9 | **Effects graph ("after effects")** | composited node chain: glow, distort, keying, track-to-layer | medium |
+| 10 | **SVG / Lottie import** | designer output becomes a scene | medium |
+| 11 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
+| 12 | **Character rig primitives** | 2D cut-out / bone system for anime-style figures | hard |
+| 15 | **Phoneme forced alignment** | replaces the syllable-weighted estimate; needed for convincing lip sync | medium |
+
+### Out of scope for own rendering
+
+Groomed fur, subsurface scattering, path-traced global illumination, full
+character rigging. These are why Blender and RenderMan exist. The plan is to
+drive Blender for the photoreal tier, not to reimplement it.
+
+---
+
+## The editing story ("Premiere/Photoshop/After Effects, but it also generates")
+
+The round trip that makes this an editor and not only a generator:
+
+```
+  any video  ──ingest──▶  style profile + shots + palette + grade
+                               │
+                     scaffold_from_profile
+                               │
+                        scene as Python  ◀──── agent edits (MCP / Ollama)
+                               │
+                   probe · track · compare  (free, numeric)
+                               │
+                        render_scene  ──▶  .gif .apng .mp4 .webm .mov
+                               │
+                        inspect_binary  (see the bytes you just wrote)
+```
+
+Every step exists today except the multi-shot timeline (#5 above). What makes it
+different from a conventional NLE is that the project file *is* code, so an AI
+can edit any part of it precisely, and every change is verifiable by measurement
+rather than by rendering and squinting.
+
+**Honest boundary on "edit the binary":** you can inspect and verify real file
+structure (`inspect_binary`, `verify_binary`), and edit container-level data.
+You cannot meaningfully hand-edit coded picture data inside `mdat` — that is
+entropy-coded. Editing is decode → author → re-encode, which is lossless at the
+authoring layer and is what this toolkit does end to end.
+
+---
+
+## Likeness policy
+
+Your own likeness with your consent is supported and is what the voice tooling
+is built for. Tooling to animate an identifiable person who has not consented —
+particularly so they appear to endorse a product — is out of scope. See
+[VOICE.md](VOICE.md).
+
+## Use cases this is aimed at
+
+- **Ads** — exact text, exact timing, brand colours, infinite variants from one
+  parameterised scene. Diffusion cannot render a logo or a price correctly twice.
+- **Anime / stylised animation** — toon shading is *easier* than photoreal, and
+  `soft3d` already does cel banding and rim light.
+- **Explainers, data, motion graphics** — the strongest case; this is where
+  code beats a model outright.
+- **Localisation at scale** — swap the narration, word timings update, captions
+  and cuts follow automatically.
+
+---
+
+## Environment notes for this machine
+
+- Intel Core i7-9750H, 6 cores, 16 GB. No CUDA.
+- **ffmpeg is not installed** — `.mp4/.webm` export unavailable until
+  `brew install ffmpeg`. `.gif`/`.apng` work now (skarla writes them itself).
+- **Blender 5.2.2 installed is an arm64-only build and cannot run on this Intel
+  machine.** The x86_64 build is needed before the photoreal tier can be used.
+- Ollama is running with `qwen3-coder:30b` (18 GB — heavy on 16 GB RAM) and
+  `llama3.2:1b` (too small for reliable tool calling; it emits prose instead of
+  tool calls). A 7–14B coding model would be the sweet spot here.

@@ -1,0 +1,6 @@
+# Rendered output: regenerate it, don't version it.
+out/
+
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,305 @@
+# skarla
+
+Generate and edit video, animation and sound as **code** — then verify it by
+**measurement** instead of by looking.
+
+An AI-native alternative to diffusion for a large class of work: deterministic,
+exact, editable, and cheap. Drivable by Claude over MCP or by a local model
+through Ollama.
+
+```bash
+python3 -m pip install pillow numpy      # the entire dependency list
+python3 -m skarla info
+python3 -m skarla preview scenes/parallax.py
+python3 tests/test_skarla.py && python3 tests/test_advanced.py    # 232 assertions
+```
+
+---
+
+## The idea
+
+Video is an encoding of images in motion with sound, and a model can author it
+directly. Two things make that work:
+
+**1. Author where meaning lives.** Not in H.264 bytes — those are CABAC-coded
+DCT residuals and motion vectors, where no byte corresponds to "the circle".
+One layer up: code that produces pixels. Entropy coding is solved; delegate it.
+
+**2. Verify by measurement, not by looking.** Vision calls are the expensive
+operation. Numbers are free. Measure first; look only to judge craft.
+
+| | diffusion | skarla |
+|---|---|---|
+| cost per second | GPU-minutes | CPU-milliseconds |
+| same input → same output | no | bit-exact |
+| "move it 8px left" | re-roll and hope | change an 8 |
+| text renders correctly | often not | always |
+| verify correctness | look at it | measure it |
+
+That said, the from-scratch encoding is real: skarla writes **GIF89a with its
+own LZW**, **PNG/APNG with its own chunk writer and adaptive scanline filters**,
+and **RIFF/WAVE by hand** — verified against reference decoders. H.264 goes to
+ffmpeg, which is the correct engineering call.
+
+---
+
+## Three renderers, one API
+
+```
+            author in code  ·  verify by measurement
+   ┌────────────────────────┼────────────────────────┐
+canvas2d                 soft3d                  blender
+own, instant          own, no deps            Cycles · EEVEE
+motion graphics       stylised / anime            photoreal
+    done                   done                  planned
+```
+
+The verification layer is backend-agnostic. See [VISION.md](VISION.md) for the
+full roadmap and [BENCHMARK.md](BENCHMARK.md) for what was measured against
+studio CGI, including the seven bugs the benchmark exposed.
+
+---
+
+## Writing a scene
+
+A scene is a pure function of time — no cross-frame state, which is what makes
+scrubbing, contact sheets and partial re-renders cheap.
+
+```python
+from skarla import Scene, keys, osc
+
+scene = Scene(640, 360, fps=24, duration=3.0, bg="#0b0e14")
+
+@scene.draw
+def draw(c, t, f):
+    c.gradient("#18243a", "#0a0d14", angle=90)
+    c.circle(keys(t, [(0, 90), (1.2, 550)], ease="in_out_cubic"), 230, 26, fill="#ff6b4a")
+    c.text(320, 310, f"t = {t:.3f}s", size=20, family="mono", anchor="mm")
+```
+
+In 3D, with shading, shadows, sky and a cinematic post chain:
+
+```python
+from skarla import three as T, post, noise
+import numpy as np
+
+st = T.Stage(camera=T.Camera(position=(6, 2.6, 7), target=(0, 1, 0), fov=42))
+st.set_sky(top="#17418a", horizon="#e6d5bd", sun=(-0.5, -0.22, -0.55))
+st.light(direction=(-0.5, -0.22, -0.55), color="#ffd9a8", intensity=2.3, shadows=True)
+
+def rock(p, n):                                  # procedural texture
+    v = 0.62 + 0.45 * noise.fbm(p[:, 0], p[:, 1], p[:, 2], octaves=5)
+    return np.stack([v * 1.06, v * 0.99, v * 0.9], 1)
+
+st.add(T.terrain(70, 70, 110, 110, height_fn=lambda x, z: noise.fbm(x*.09, z*.09)*2.2),
+       T.Material(color="#b9a98f", texture=rock))
+st.add(T.uv_sphere(1.1), T.Material(color="#c8503a", specular=0.4, rim=0.2),
+       matrix=T.translation(-2, 1, 0.3))
+
+rgb, depth = T.render(st, 620, 370, ss=2)
+img = post.finish(rgb, depth, focus=9.5, f_stop=4.5, exposure_stops=-0.55)
+```
+
+---
+
+## Verifying without looking
+
+```python
+from skarla.inspect import probe, format_probe
+from skarla.vision import track, path_summary, expect_at, expect_motion
+
+print(format_probe(probe(scene)))        # free; catches the common failures
+expect_motion(scene, min_delta=0.1)      # raises if nothing moves
+expect_at(scene, t=1.2, target="#ff6b4a", cx=550, cy=230, tol_px=10)
+print(path_summary(track(scene, "#ff6b4a")))   # path length, speed, ranges
+```
+
+On a broken scene, `probe` says so in plain text for the price of a few numpy
+means:
+
+```
+verdict: PROBLEMS FOUND
+  ! EVERY sampled frame is empty - nothing is drawn, or everything matches the background
+  ! no motion detected across 24 frames (max inter-frame delta 0.0000)
+  ! every sampled frame is essentially black (mean luma < 3)
+```
+
+---
+
+## Working from existing footage
+
+Decode any video, measure what makes it look the way it does, and turn that into
+authoring parameters:
+
+```bash
+python3 -m skarla ingest ref.mp4 -o out/profile.json --scaffold scenes/matched.py
+python3 -m skarla compare scenes/matched.py --profile out/profile.json
+```
+
+```
+container   768x576  30.0fps  206.33s
+analyzed    28 frames, 18 shots detected
+pacing      mean shot 4.09s, cuts/min 5.23
+lens        dof 0.9221  vignette 0.219  grain 0.01066
+palette     #634e42 24%  #faefd6 21%  #b99683 20%  #f2cca9 18%
+```
+
+`compare` scores a scene against that profile per metric and says what to
+change; `ingest.autotune` fits the post chain automatically by re-running only
+the grade over a cached render. When a mismatch cannot be fixed in post, it says
+so and points at the scene instead.
+
+---
+
+## Sound, voice and lip sync
+
+```python
+from skarla import voice as V, audio as A
+
+n = V.narrate("Measure the sound. Do not merely listen to it.", voice="Samantha")
+n.words        # [{'word': 'Measure', 'start': 0.0, 'end': 0.52}, ...]  exact
+n.captions()   # caption cards with real timings
+n.mouth_open_at(1.4)   # 0..1 jaw opening, for lip sync
+
+mix = A.mix(n.clip.stereo(), (0.0, A.drone("C2", n.duration).db(-22))).limit()
+mix.save("out/narration.wav")
+```
+
+Words are synthesised individually, so every timing is exact by construction
+rather than estimated — which is what lets picture be cut to voice. 177 system
+voices, plus a from-scratch glottal-source/formant synthesiser with no
+dependencies.
+
+Audio is measured, not auditioned: `probe_audio` reports LUFS, true peak, crest
+factor, clipping and DC offset with concrete corrections, and `audio_sheet`
+renders a waveform + spectrogram contact sheet.
+
+---
+
+## Shooting it like a camera
+
+`camera.py` replaces a pile of post sliders with a lens, a sensor and a
+shutter. Angle of view, depth of field, hyperfocal distance, exposure value,
+cos⁴ vignetting and photon-statistics noise all follow from the optics, and
+every one of them is checked against published photographic tables rather
+than against this code's own output.
+
+```bash
+python3 -m skarla.cli camera --preset anamorphic
+python3 -m skarla.cli camera scenes/bounce.py --preset cinema --quality draft -o out/shot.gif
+python3 -m skarla.cli preflight scenes/bounce.py --bitrate 800
+```
+
+Motion blur is the real shutter integral over `f(t)`, accumulated in linear
+light because a sensor integrates photons — averaging sRGB makes blur too
+dark. Rolling shutter exposes row *y* at `t + (y/H)·readout`, which is what
+skews a fast pan.
+
+The quality ladder is the offline/online workflow: iterate on `draft`,
+conform once on `final`, four orders of magnitude apart. `encode_qc.py`
+predicts what the codec will destroy — chroma smear, gradient banding, rate
+starvation by ITU-T P.910 SI/TI — before you spend minutes encoding.
+
+See [CAMERA.md](CAMERA.md).
+
+## Stills and avatars
+
+`image2motion.py` turns one photograph into a moving shot: the OS segmenter
+lifts the subject, depth comes from focus and layout, layers get a pyramid
+hole fill, and near layers travel further than far ones. It animates the
+scene and the camera; it never changes what a person in frame is doing.
+See [IMAGE2MOTION.md](IMAGE2MOTION.md).
+
+`avatar.py` puts new words in your own recorded take. It is concatenative —
+every output frame is one you actually shot, re-selected and re-timed by a
+Viterbi pass, with blinks drawn from your own blinks. Your likeness, your
+consent, and no path for anyone else's. See [AVATAR.md](AVATAR.md).
+
+## Seeing the binary
+
+```bash
+python3 -m skarla bits out/render.gif
+python3 -m skarla bits video.mp4 --rows 30
+python3 -m skarla bits out/render.apng --verify
+```
+
+Real structure with byte offsets: MP4 atom trees, GIF blocks, PNG/APNG chunks
+with **independently verified CRCs**, RIFF chunks, H.264 NAL units, plus a hex
+view. For the formats skarla writes itself you can confirm byte for byte that
+the output matches the spec.
+
+What it does not pretend: inside an H.264 `mdat` the picture is entropy-coded.
+You can see how the stream is organised, but editing happens by
+decode → author → re-encode.
+
+---
+
+## Driving it with AI
+
+**MCP** (Claude Desktop, Claude Code, any MCP host) — 17 tools, stdlib only:
+
+```json
+{"mcpServers": {"skarla": {
+  "command": "python3", "args": ["-m", "skarla.mcp_server"],
+  "cwd": "/path/to/skarla_videos"}}}
+```
+
+**Ollama** — the same tools, driven by a model on your own machine:
+
+```bash
+python3 -m skarla.ollama_agent --model qwen3-coder:30b \
+  "Make a 3 second title card that says LAUNCH, then render it to out/launch.gif"
+```
+
+Tool arguments are normalised before dispatch, because small local models
+routinely emit the function envelope as the arguments, JSON strings, or extra
+keys. `write_scene` validates on write and never leaves a scene file that does
+not load.
+
+---
+
+## CLI
+
+```
+render    export to .apng .gif .mp4 .webm .mov .png
+sheet     contact sheet: the whole shot as one image
+probe     text diagnostics, zero vision cost
+track     measure a coloured object's motion
+frame     render one frame
+preview   live browser player with hot reload
+ingest    decode a video and measure its look
+compare   score a scene against a style profile
+bits      show a media file's binary structure
+info      environment summary
+```
+
+## Layout
+
+```
+skarla/
+  canvas.py    2D drawing, supersampled AA, fonts, blur/glow
+  anim.py      Scene, keyframes, tweens
+  ease.py      25 easing curves
+  color.py     parsing, mixing, hsl
+  noise.py     value noise, fBm, turbulence, ridged
+  three.py     3D: z-buffer rasteriser, shading, shadow maps, sky
+  post.py      tonemap, DOF, bloom, CA, vignette, grain, grade
+  inspect.py   probe, contact sheets, audio measurement, spectrogram
+  vision.py    colour tracking, occupancy, assertions
+  audio.py     synthesis, effects, hand-written RIFF/WAV
+  voice.py     speech, exact word timings, visemes, formant synth
+  ingest.py    decode, style profiles, scaffolding, matching, autotune
+  bitstream.py MP4/GIF/PNG/RIFF/H.264 structure inspection
+  tools.py     the agent tool registry
+  mcp_server.py / ollama_agent.py     transports
+  codec/       apng.py  gif.py  ffmpeg.py
+scenes/        hello, title_card, parallax, bounce, vista3d
+tests/         232 assertions, no test framework needed
+```
+
+## This machine
+
+- `ffmpeg` is **not installed** — `.mp4/.webm` need `brew install ffmpeg`.
+  `.gif`/`.apng` work now; skarla writes them itself.
+- The installed **Blender 5.2.2 is arm64-only and this is an Intel i7-9750H**,
+  so it cannot run. The x86_64 build is needed for the photoreal tier.
