@@ -284,6 +284,38 @@ def bone_transforms(skel: Skeleton, angles: dict, bones: list[str]) -> dict:
     return out
 
 
+def posed_joints(skel: Skeleton, angles: dict, bones: list[str]) -> dict:
+    """Where every joint ends up under a pose.
+
+    A joint is carried by the bone it is the tail of, so it inherits that
+    bone's full transform; a joint that heads a root bone does not move.
+    """
+    T = bone_transforms(skel, angles, bones)
+    out = {}
+    for name, (x, y, c) in skel.joints.items():
+        M = None
+        for b in bones:
+            if BONES[b][1] == name:
+                M = T[b]
+                break
+        if M is None:
+            p = PARENT.get(_bone_heading(name) or "", None)
+            M = T.get(p) if p in T else None
+        if M is None:
+            out[name] = (x, y)
+        else:
+            v = M @ np.array([x, y, 1.0], np.float32)
+            out[name] = (float(v[0]), float(v[1]))
+    return out
+
+
+def _bone_heading(joint: str) -> str | None:
+    for b, (h, _t) in BONES.items():
+        if h == joint:
+            return b
+    return None
+
+
 # ---- mesh warp --------------------------------------------------------------
 def _raster_warp(src: np.ndarray, vs: np.ndarray, vd: np.ndarray,
                  tris: np.ndarray, shape, depth=None) -> tuple[np.ndarray, np.ndarray]:
@@ -544,8 +576,10 @@ def animate(puppet: Puppet, driver="idle", duration=3.0, fps=24, name="puppet",
         kwargs = dict(kw)
         if period:
             kwargs["period"] = period
-        ang = fn(t, amp=amp, **kwargs) if fn is not walk_cycle or True else fn(t)
-        bob = ang.pop("_bob", 0.0)
-        dx = travel * W * (t / max(duration, 1e-6))
-        c.image(puppet.render(ang, offset=(dx, bob * H)), 0, 0, W, H)
+        ang = dict(fn(t, amp=amp, **kwargs))
+        bob = ang.pop("_bob", 0.0)          # fraction of frame height
+        dx = ang.pop("_dx", 0.0)            # pixels, e.g. retargeted root motion
+        dy = ang.pop("_dy", 0.0)
+        dx += travel * W * (t / max(duration, 1e-6))
+        c.image(puppet.render(ang, offset=(dx, dy + bob * H)), 0, 0, W, H)
     return sc

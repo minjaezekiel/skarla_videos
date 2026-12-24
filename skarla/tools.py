@@ -639,6 +639,63 @@ def puppet_animate(path, output, driver="idle", duration=3.0, fps=20, amp=1.0,
                  "probe": format_probe(probe(sc))})
 
 
+# ---- motion transfer --------------------------------------------------------
+@tool("motion_read", "Read a motion clip out of reference footage of someone "
+      "moving: per-bone angles over time, how well each bone was tracked, and "
+      "whether the clip is usable to drive a rig. Cheap, text only.",
+      S(reference=STR, stride=INT, smooth=NUM, min_conf=NUM))
+def motion_read(reference, stride=1, smooth=0.12, min_conf=0.3):
+    from .motion import read_motion
+    clip = read_motion(_path(reference), stride=int(stride), smooth=float(smooth),
+                       min_conf=float(min_conf))
+    return _txt(clip.describe())
+
+
+@tool("motion_transfer", "Make a figure in an image move like someone in "
+      "reference footage. Bone angles are transferred, not positions, so the "
+      "motion carries across different body proportions while the target keeps "
+      "its own build. mode is absolute (take the reference's actual pose) or "
+      "delta (keep the target's stance, apply only the reference's change).",
+      S(image=STR, reference=STR, output=STR, mode=STR, duration=NUM, fps=INT,
+        amp=NUM, speed=NUM, root_motion=STR, mirror=BOOL, stride=INT))
+def motion_transfer(image, reference, output, mode="absolute", duration=None,
+                    fps=20, amp=1.0, speed=1.0, root_motion="none", mirror=False,
+                    stride=1):
+    from .puppet import rig_from_image, animate
+    from .motion import read_motion, retarget
+    from .inspect import probe, format_probe
+    if mode not in ("absolute", "delta"):
+        return _txt({"error": "mode must be absolute or delta"})
+    try:
+        pup, skel = rig_from_image(_path(image))
+    except ValueError as e:
+        return _txt({"error": str(e)})
+    clip = read_motion(_path(reference), stride=int(stride), mirror=bool(mirror))
+    desc = clip.describe()
+    if not clip.bones:
+        return _txt({"error": "that reference footage tracked nothing",
+                     "detail": desc})
+    missing = [b for b in clip.bones if b not in skel.present_bones()]
+    drv = retarget(clip, skel, mode=mode, amp=float(amp), speed=float(speed),
+                   root_motion=root_motion)
+    sc = animate(pup, drv, duration=float(duration or clip.duration), fps=int(fps))
+    out = _path(output)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    frames = list(sc.frames())
+    low = out.lower()
+    if low.endswith(".gif"):
+        from .codec.gif import write_gif; write_gif(frames, out, fps=int(fps))
+    elif low.endswith((".png", ".apng")):
+        from .codec.apng import write_apng; write_apng(frames, out, fps=int(fps))
+    else:
+        from .codec.ffmpeg import encode; encode(frames, out, fps=int(fps))
+    return _txt({"file": output, "clip": desc,
+                 "bones_driven": drv.bones,
+                 "reference_bones_the_target_lacks": missing,
+                 "target_reliability": skel.reliability(),
+                 "probe": format_probe(probe(sc))})
+
+
 def schemas() -> list[dict]:
     """Tool list in MCP shape."""
     return [{"name": t.name, "description": t.description, "inputSchema": t.schema}

@@ -258,12 +258,22 @@ def cmd_puppet(args):
     print("proportions:", skel.proportions())
     if args.driver not in DRIVERS:
         raise SystemExit(f"driver must be one of {', '.join(sorted(DRIVERS))}")
-    if args.driver == "walk" and skel.reliability()["lower_body"] < 4:
+    if args.driver == "walk" and not args.from_video \
+            and skel.reliability()["lower_body"] < 4:
         raise SystemExit("this image has no reliable legs; walking is not "
                          "recoverable from it. Try --driver gesture or wave.")
-    sc = animate(pup, args.driver, duration=args.duration, fps=args.fps,
-                 amp=args.amp, travel=args.travel,
-                 **({"period": args.period} if args.period else {}))
+    if args.from_video:
+        from .motion import read_motion, retarget
+        clip = read_motion(args.from_video, stride=args.stride, mirror=args.mirror)
+        print("\nreference clip:", _json.dumps(clip.describe()["notes"]))
+        drv = retarget(clip, skel, mode=args.mode, amp=args.amp, speed=args.speed,
+                       root_motion=args.root_motion)
+        print("driving", len(drv.bones), "bones:", drv.bones)
+        sc = animate(pup, drv, duration=args.duration or clip.duration, fps=args.fps)
+    else:
+        sc = animate(pup, args.driver, duration=args.duration or 3.0, fps=args.fps,
+                     amp=args.amp, travel=args.travel,
+                     **({"period": args.period} if args.period else {}))
     if args.sheet:
         sheet(sc, count=8, cols=8).save(args.sheet); print("wrote", args.sheet)
     if args.out:
@@ -448,12 +458,19 @@ def build_parser():
     pp.add_argument("image")
     pp.add_argument("-o", "--out")
     pp.add_argument("--driver", default="idle", help="idle|wave|gesture|walk")
-    pp.add_argument("--duration", type=float, default=3.0)
+    pp.add_argument("--duration", type=float, default=None)
     pp.add_argument("--fps", type=int, default=20)
     pp.add_argument("--amp", type=float, default=1.0)
     pp.add_argument("--period", type=float)
     pp.add_argument("--travel", type=float, default=0.0,
                     help="fraction of frame width to move across")
+    pp.add_argument("--from-video", help="reference footage to copy motion from")
+    pp.add_argument("--mode", default="absolute", help="absolute|delta")
+    pp.add_argument("--speed", type=float, default=1.0)
+    pp.add_argument("--stride", type=int, default=1)
+    pp.add_argument("--mirror", action="store_true")
+    pp.add_argument("--root-motion", default="none",
+                    dest="root_motion", help="none|vertical|horizontal|full")
     pp.add_argument("--sheet", help="write a contact sheet here")
     pp.set_defaults(fn=cmd_puppet, attr=None, duration_override=None, ss=None)
 
