@@ -98,21 +98,34 @@ backend-agnostic. That layer is the genuinely novel part.
 
 ### Next (highest value first)
 
+Items 1, 2, 6 and 12 of the original list are **done** and moved above: shadow
+mapping (PCF + normal-offset bias), sky and atmosphere, motion blur (shutter
+integral over `Scene.render_time`), and 2D character rigging (`puppet.py`).
+
 | # | feature | why | difficulty |
 |---|---|---|---|
-| 1 | **Shadow mapping** | largest remaining realism gap; objects currently float | medium — depth pass per light, machinery already exists |
-| 2 | **Sky & atmosphere** | backgrounds are flat; every exterior shot suffers | easy |
-| 3 | **Rust render core** | 2.9s/frame → target <0.2s; frames are pure functions so they parallelise perfectly | hard but mechanical |
-| 4 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop | medium |
-| 5 | **Timeline / NLE layer** | multi-shot sequences, cuts, transitions, audio sync — the Premiere-shaped part | medium |
-| 6 | **Motion blur** | sub-frame sampling; trivial given pure-function frames | easy |
-| 7 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
-| 8 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
-| 9 | **Effects graph ("after effects")** | composited node chain: glow, distort, keying, track-to-layer | medium |
-| 10 | **SVG / Lottie import** | designer output becomes a scene | medium |
-| 11 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
-| 12 | **Character rig primitives** | 2D cut-out / bone system for anime-style figures | hard |
-| 15 | **Phoneme forced alignment** | replaces the syllable-weighted estimate; needed for convincing lip sync | medium |
+| 1 | **Timeline / NLE layer** | everything renders exactly one shot; no cuts, no sequence, no audio sync across shots. This is the single biggest gap for ads and anime | medium |
+| 2 | **Effects graph ("after effects")** | composited node chain: glow, distort, keying, track-to-layer | medium |
+| 3 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
+| 4 | **Rust render core** | 0.16–0.30 s/frame today, so a 30s clip is minutes; frames are pure functions so they parallelise perfectly | hard but mechanical |
+| 5 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
+| 6 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
+| 7 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
+| 8 | **SVG / Lottie import** | designer output becomes a scene | medium |
+| 9 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
+
+### Known limits of what *is* built
+
+Not roadmap items so much as honest edges on shipped features:
+
+| area | limit |
+|---|---|
+| **Export** | `.mp4/.webm/.mov` need ffmpeg, which is not installed here; `.gif/.apng/.png` are written by our own codecs and always work |
+| **Voice** | `voiceprint` matches *delivery* — pitch, range, rate, pauses — by choosing and tuning a system voice. It does not reproduce vocal timbre; it will not sound like you, it will sound like a system voice speaking the way you speak |
+| **Avatar** | concatenative: it can only use mouth shapes present in the take, and cannot synthesise a viseme you never recorded |
+| **Image→motion** | depth is a heuristic (focus cue + layout prior) refined by the OS subject matte, not a learned monocular depth model |
+| **Puppet / motion** | entirely 2D. Angles transfer, out-of-plane rotation does not |
+| **Platform** | subject matte, face landmarks and body pose all go through macOS Vision. The rest is portable; those three are not |
 
 ### Out of scope for own rendering
 
