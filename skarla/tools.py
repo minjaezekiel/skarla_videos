@@ -116,6 +116,9 @@ STR = {"type": "string"}
 NUM = {"type": "number"}
 INT = {"type": "integer"}
 BOOL = {"type": "boolean"}
+# Small models often send a list as a comma-separated string; callers
+# taking S_LIST accept either.
+S_LIST = {"type": "array", "items": {"type": "string"}}
 ARR_NUM = {"type": "array", "items": {"type": "number"}}
 
 
@@ -598,6 +601,40 @@ def pose_detect(path):
                     "proportions": sk.proportions(),
                     "reliability": sk.reliability()})
     return _txt({"frames": len(rows), "detail": out})
+
+
+@tool("rig_preflight", "Say whether a photograph will rig as a puppet before "
+      "you commit to a shoot, and what to change if it will not. Ten measured "
+      "checks -- joint detection, cropping, foreshortening, limb separation, "
+      "resolution, framing, pose, matte, sharpness, background -- each with the "
+      "specific fix. Run this before puppet_animate; it costs milliseconds and "
+      "a reshoot costs the session.", S(path=STR))
+def rig_preflight(path):
+    from .rig_qc import preflight, format_preflight
+    try:
+        d = preflight(_path(path))
+    except RuntimeError as e:
+        return _txt({"error": str(e)})
+    return _txt({"verdict": d["verdict"], "score": d["score"],
+                 "can_walk": d.get("can_walk"), "capped_by": d.get("capped_by"),
+                 "problems": d["problems"], "report": format_preflight(d)})
+
+
+@tool("rig_rank", "Preflight several candidate photographs and say which to "
+      "use. Shoot a handful of tests, rank them, and commit the session to the "
+      "framing that actually rigs.", S(paths=S_LIST))
+def rig_rank(paths):
+    from .rig_qc import rank
+    if isinstance(paths, str):
+        paths = [p.strip() for p in paths.split(",") if p.strip()]
+    r = rank([_path(p) for p in paths])
+    return _txt({"best": r["best"], "best_score": r["best_score"],
+                 "usable": r["usable"],
+                 "ranked": [{"file": d["file"], "score": d["score"],
+                             "verdict": d["verdict"],
+                             "can_walk": d.get("can_walk"),
+                             "worst_problem": (d["problems"] or [None])[0]}
+                            for d in r["ranked"]]})
 
 
 @tool("puppet_animate", "Rig a figure in an image as a 2D skeletal puppet and "

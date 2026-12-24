@@ -222,6 +222,21 @@ ones you need are missing: asked to walk a seated photograph it refuses and
 shows the joint confidences, because unfolding folded legs needs pixels the
 file never had. See [PUPPET.md](PUPPET.md).
 
+`rig_qc.py` answers the question that comes before all of that: will this
+photograph rig at all? Ten measured checks — detection, cropping,
+foreshortening, limb separation, resolution, framing, pose, matte, sharpness,
+background — each with the specific fix, and a verdict capped on the
+structural facts rather than averaged, so a sharp, well-framed photo of an
+unriggable pose cannot pass on the strength of what it got right. Point it at
+a handful of test frames and it ranks them, so the session commits to the
+framing that actually works.
+
+```bash
+python3 -m skarla.cli rigcheck shoot/*.jpg
+```
+
+See [RIGCHECK.md](RIGCHECK.md).
+
 ## Seeing the binary
 
 ```bash

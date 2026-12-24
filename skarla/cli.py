@@ -248,6 +248,31 @@ def cmd_avatar(args):
         print("wrote", args.out, "and", wav)
 
 
+def cmd_rigcheck(args):
+    """Say whether a photograph will rig, before the shoot rather than after."""
+    from .rig_qc import preflight, format_preflight, rank
+    if len(args.images) == 1:
+        d = preflight(args.images[0])
+        if args.json:
+            print(json.dumps(d, indent=2))
+        else:
+            print(format_preflight(d))
+        return 0 if d["score"] >= 0.5 else 1
+    r = rank(args.images)
+    if args.json:
+        print(json.dumps(r, indent=2))
+        return 0 if r["best_score"] >= 0.5 else 1
+    print(f"{len(r['ranked'])} candidates, best first\n")
+    for d in r["ranked"]:
+        print(format_preflight(d) if args.verbose else
+              f"  {d['score']:.2f}  {d['verdict']:<9} "
+              f"{'walks' if d.get('can_walk') else 'upper body only':<16} "
+              f"{d['file']}")
+    print(f"\nuse: {r['best']}" if r["best_score"] >= 0.5 else
+          "\nnone of these will rig; see the shot guide above")
+    return 0 if r["best_score"] >= 0.5 else 1
+
+
 def cmd_puppet(args):
     """Rig a figure in an image and give it motion."""
     from .puppet import rig_from_image, animate, DRIVERS
@@ -453,6 +478,15 @@ def build_parser():
     av.add_argument("--no-voice", action="store_true", help="skip voice measurement")
     av.add_argument("--no-stabilise", action="store_true")
     av.set_defaults(fn=cmd_avatar, duration=None, ss=None, attr=None)
+
+    rc = sub.add_parser("rigcheck",
+                        help="will this photo rig? check before you shoot")
+    rc.add_argument("images", nargs="+",
+                    help="candidate photographs; several are ranked")
+    rc.add_argument("--json", action="store_true")
+    rc.add_argument("-v", "--verbose", action="store_true",
+                    help="full report for every candidate, not just the best")
+    rc.set_defaults(fn=cmd_rigcheck, attr=None, duration=None, fps=None, ss=None)
 
     pp = sub.add_parser("puppet", help="rig a figure in an image and move it")
     pp.add_argument("image")

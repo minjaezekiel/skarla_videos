@@ -89,8 +89,9 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Consented avatar** | `avatar.py` + `_face.swift` | concatenative: your own frames re-timed to new words by a Viterbi pass; blinks from your own blinks |
 | **Articulated puppet** | `puppet.py` + `_pose.swift` | Vision body pose, linear blend skinning, z-buffered mesh warp, walk/gesture drivers; refuses what the pixels cannot support |
 | **Motion transfer** | `motion.py` | bone angles out of reference footage onto any rig; round-trips to 1e-6 rad across a body twice the size |
+| **Rig preflight** | `rig_qc.py` | ten measured checks on a candidate photo with the fix for each; the verdict is capped on structural facts, not averaged |
 | **Binary inspector** | `bitstream.py` | MP4 atoms, GIF blocks, PNG chunks + CRC, RIFF, H.264 NALs, hex |
-| **MCP server** | `mcp_server.py` | 30 tools over stdio JSON-RPC, stdlib only |
+| **MCP server** | `mcp_server.py` | 32 tools over stdio JSON-RPC, stdlib only |
 | **Ollama connector** | `ollama_agent.py` | local models drive the same tools, no API cost |
 | Live preview | `server.py` + `web/` | hot reload, scrub, step, thirds grid |
 | CLI | `cli.py` | render, sheet, probe, track, frame, preview, ingest, i2m, camera, preflight, avatar, puppet, compare, bits, info |
