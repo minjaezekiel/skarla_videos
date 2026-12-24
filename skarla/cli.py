@@ -248,6 +248,37 @@ def cmd_avatar(args):
         print("wrote", args.out, "and", wav)
 
 
+def cmd_puppet(args):
+    """Rig a figure in an image and give it motion."""
+    from .puppet import rig_from_image, animate, DRIVERS
+    from .inspect import probe, format_probe, sheet
+    import json as _json
+    pup, skel = rig_from_image(args.image)
+    print(_json.dumps(skel.reliability(), indent=1))
+    print("proportions:", skel.proportions())
+    if args.driver not in DRIVERS:
+        raise SystemExit(f"driver must be one of {', '.join(sorted(DRIVERS))}")
+    if args.driver == "walk" and skel.reliability()["lower_body"] < 4:
+        raise SystemExit("this image has no reliable legs; walking is not "
+                         "recoverable from it. Try --driver gesture or wave.")
+    sc = animate(pup, args.driver, duration=args.duration, fps=args.fps,
+                 amp=args.amp, travel=args.travel,
+                 **({"period": args.period} if args.period else {}))
+    if args.sheet:
+        sheet(sc, count=8, cols=8).save(args.sheet); print("wrote", args.sheet)
+    if args.out:
+        frames = list(sc.frames())
+        low = args.out.lower()
+        if low.endswith(".gif"):
+            from .codec.gif import write_gif; write_gif(frames, args.out, fps=args.fps)
+        elif low.endswith((".png", ".apng")):
+            from .codec.apng import write_apng; write_apng(frames, args.out, fps=args.fps)
+        else:
+            from .codec.ffmpeg import encode; encode(frames, args.out, fps=args.fps)
+        print("wrote", args.out)
+    print(format_probe(probe(sc)))
+
+
 def cmd_compare(args):
     from .ingest import StyleProfile, compare, format_compare, SCENE_FIXES
     s = _scene(args)
@@ -412,6 +443,19 @@ def build_parser():
     av.add_argument("--no-voice", action="store_true", help="skip voice measurement")
     av.add_argument("--no-stabilise", action="store_true")
     av.set_defaults(fn=cmd_avatar, duration=None, ss=None, attr=None)
+
+    pp = sub.add_parser("puppet", help="rig a figure in an image and move it")
+    pp.add_argument("image")
+    pp.add_argument("-o", "--out")
+    pp.add_argument("--driver", default="idle", help="idle|wave|gesture|walk")
+    pp.add_argument("--duration", type=float, default=3.0)
+    pp.add_argument("--fps", type=int, default=20)
+    pp.add_argument("--amp", type=float, default=1.0)
+    pp.add_argument("--period", type=float)
+    pp.add_argument("--travel", type=float, default=0.0,
+                    help="fraction of frame width to move across")
+    pp.add_argument("--sheet", help="write a contact sheet here")
+    pp.set_defaults(fn=cmd_puppet, attr=None, duration_override=None, ss=None)
 
     cp = common(sub.add_parser("compare", help="score a scene against a style profile"))
     cp.add_argument("--profile", required=True, help="profile.json from `skarla ingest`")

@@ -580,6 +580,65 @@ def avatar_say(source, text, output, audio=None, fps=None, voice=True):
                  "coverage_notes": p.coverage()["notes"]})
 
 
+# ---- articulated puppet -----------------------------------------------------
+@tool("pose_detect", "Detect a person's skeleton in an image or video and report "
+      "what can honestly be animated from it: joint confidences, limb "
+      "proportions, and which bones are too uncertain to rig. Run this before "
+      "puppet_animate -- it will tell you if the legs are occluded and walking "
+      "is therefore impossible from that frame.", S(path=STR))
+def pose_detect(path):
+    from .puppet import detect_pose, Skeleton
+    rows = detect_pose(_path(path))
+    if not rows:
+        return _txt({"error": "nothing decoded"})
+    out = []
+    for r in rows[:1] if len(rows) == 1 else rows[:4]:
+        sk = Skeleton.from_row(r)
+        out.append({"frame": r.get("index"), "people": len(r.get("people") or []),
+                    "proportions": sk.proportions(),
+                    "reliability": sk.reliability()})
+    return _txt({"frames": len(rows), "detail": out})
+
+
+@tool("puppet_animate", "Rig a figure in an image as a 2D skeletal puppet and "
+      "give it motion: idle, wave, gesture or walk. Moves the pixels that are "
+      "there; it cannot invent a body the photograph does not show, so check "
+      "pose_detect first. For a character, an illustration, or your own "
+      "likeness with your consent.",
+      S(path=STR, output=STR, driver=STR, duration=NUM, fps=INT, amp=NUM,
+        period=NUM, travel=NUM))
+def puppet_animate(path, output, driver="idle", duration=3.0, fps=20, amp=1.0,
+                   period=None, travel=0.0):
+    from .puppet import rig_from_image, animate, DRIVERS
+    from .inspect import probe, format_probe
+    if driver not in DRIVERS:
+        return _txt({"error": "unknown driver", "have": sorted(DRIVERS)})
+    try:
+        pup, skel = rig_from_image(_path(path))
+    except ValueError as e:
+        return _txt({"error": str(e)})
+    rel = skel.reliability()
+    if driver == "walk" and rel["lower_body"] < 4:
+        return _txt({"error": "this image cannot be walked",
+                     "why": rel["notes"], "bones_weak": rel["bones_weak"],
+                     "try": "idle, wave or gesture use the upper body only"})
+    sc = animate(pup, driver, duration=float(duration), fps=int(fps),
+                 amp=float(amp), travel=float(travel),
+                 **({"period": float(period)} if period else {}))
+    out = _path(output)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    frames = list(sc.frames())
+    low = out.lower()
+    if low.endswith(".gif"):
+        from .codec.gif import write_gif; write_gif(frames, out, fps=int(fps))
+    elif low.endswith((".png", ".apng")):
+        from .codec.apng import write_apng; write_apng(frames, out, fps=int(fps))
+    else:
+        from .codec.ffmpeg import encode; encode(frames, out, fps=int(fps))
+    return _txt({"file": output, "driver": driver, "rig": pup.report(),
+                 "probe": format_probe(probe(sc))})
+
+
 def schemas() -> list[dict]:
     """Tool list in MCP shape."""
     return [{"name": t.name, "description": t.description, "inputSchema": t.schema}

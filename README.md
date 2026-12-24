@@ -215,6 +215,13 @@ every output frame is one you actually shot, re-selected and re-timed by a
 Viterbi pass, with blinks drawn from your own blinks. Your likeness, your
 consent, and no path for anyone else's. See [AVATAR.md](AVATAR.md).
 
+`puppet.py` rigs a figure in a still as a 2D skeleton — body pose from
+Vision, linear blend skinning, a z-buffered mesh warp — and drives it with
+idle, wave, gesture or walk. It moves pixels that exist and says so when the
+ones you need are missing: asked to walk a seated photograph it refuses and
+shows the joint confidences, because unfolding folded legs needs pixels the
+file never had. See [PUPPET.md](PUPPET.md).
+
 ## Seeing the binary
 
 ```bash
