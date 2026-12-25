@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skarla"
+dynamic = ["version"]
+description = "Write video, animation and sound as code, then verify it by measurement instead of by looking."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Ezekiel Minja" }]
+keywords = [
+    "video", "animation", "rendering", "procedural", "codec", "gif", "apng",
+    "computer-vision", "mcp", "agent", "anime", "motion-graphics",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Artistic Software",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+
+# Deliberately short. numpy and Pillow are the whole required set; everything
+# else is a fast path or a platform extra. Keeping it this way is what lets the
+# wheel be py3-none-any and install on Android through Chaquopy.
+dependencies = [
+    "numpy>=1.24",
+    "pillow>=9.0",
+]
+
+[project.optional-dependencies]
+# Fast paths. Every cv2 import in the package is guarded with a NumPy
+# fallback, so this is genuinely optional -- see THIRD-PARTY.md for why that
+# is worth keeping true.
+fast = ["opencv-python-headless>=4.5"]
+dev = ["build>=1.0", "twine>=5.0"]
+
+[project.urls]
+Homepage = "https://github.com/minjaezekiel/skarla"
+Documentation = "https://github.com/minjaezekiel/skarla#readme"
+Source = "https://github.com/minjaezekiel/skarla"
+Issues = "https://github.com/minjaezekiel/skarla/issues"
+Licensing = "https://github.com/minjaezekiel/skarla/blob/main/LICENSING.md"
+
+[project.scripts]
+skarla = "skarla.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "skarla.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["skarla*"]
+namespaces = false
+
+# The Swift helpers and the preview page are data, not modules. Without this
+# they are left out of the wheel and the Vision features and preview server
+# fail only after installation, which is the worst time to find out.
+[tool.setuptools.package-data]
+skarla = ["*.swift", "web/*.html"]

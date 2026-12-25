@@ -372,9 +372,9 @@ def _raster_warp(src: np.ndarray, vs: np.ndarray, vd: np.ndarray,
         warped = _cv2.remap(src, np.where(valid, mx, 0), np.where(valid, my, 0),
                             _cv2.INTER_LINEAR, borderMode=_cv2.BORDER_REPLICATE)
     else:
-        xi = np.clip(np.round(mx).astype(np.int32), 0, src.shape[1] - 1)
-        yi = np.clip(np.round(my).astype(np.int32), 0, src.shape[0] - 1)
-        warped = src[yi, xi]
+        # Nearest-neighbour is what makes a warped limb look chewed; interpolate.
+        from ._imageops import remap as _remap
+        warped = _remap(src, np.where(valid, mx, 0), np.where(valid, my, 0))
     warped = warped * valid[..., None]
     return warped.astype(np.float32), valid
 
@@ -433,6 +433,10 @@ class Puppet:
             unknown = (self.matte > 0.02).astype(np.uint8)
             if _cv2 is not None:
                 unknown = _cv2.dilate(unknown, np.ones((3, 3), np.uint8), iterations=3)
+            else:
+                # Skipping this without cv2 put the ghost outline straight back.
+                from ._imageops import dilate
+                unknown = dilate(unknown > 0, 3).astype(np.uint8)
             known = (unknown == 0).astype(np.float32)
             self._bg = fill_holes(self.rgb, known)
         return self._bg

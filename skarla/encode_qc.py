@@ -119,8 +119,8 @@ def banding_risk(img, flat_threshold=2.0) -> dict:
         gx = _cv2.Sobel(y, _cv2.CV_32F, 1, 0, ksize=3)
         gy = _cv2.Sobel(y, _cv2.CV_32F, 0, 1, ksize=3)
     else:
-        gx = np.gradient(y, axis=1) * 4
-        gy = np.gradient(y, axis=0) * 4
+        from ._imageops import sobel
+        gx, gy = sobel(y)
     grad = np.hypot(gx, gy) / 4.0                    # back to code values / pixel
     smooth = grad < flat_threshold
     ramp = smooth & (grad > 0.02)                    # shallow, but not dead flat
@@ -154,8 +154,8 @@ def spatial_information(img) -> float:
         gx = _cv2.Sobel(y, _cv2.CV_32F, 1, 0, ksize=3)
         gy = _cv2.Sobel(y, _cv2.CV_32F, 0, 1, ksize=3)
     else:
-        gx = np.gradient(y, axis=1) * 4
-        gy = np.gradient(y, axis=0) * 4
+        from ._imageops import sobel
+        gx, gy = sobel(y)
     return float(np.hypot(gx, gy)[1:-1, 1:-1].std())
 
 

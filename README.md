@@ -8,10 +8,10 @@ exact, editable, and cheap. Drivable by Claude over MCP or by a local model
 through Ollama.
 
 ```bash
-python3 -m pip install pillow numpy      # the entire dependency list
+python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/test_skarla.py && python3 tests/test_advanced.py    # 232 assertions
+python3 tests/run_all.py                 # 777 assertions, 9 suites
 ```
 
 ---
@@ -316,7 +316,7 @@ skarla/
   mcp_server.py / ollama_agent.py     transports
   codec/       apng.py  gif.py  ffmpeg.py
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         232 assertions, no test framework needed
+tests/         777 assertions, no test framework needed
 ```
 
 ## This machine

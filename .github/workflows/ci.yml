@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests ${{ matrix.os }} py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[fast]"
+      - name: Run every suite
+        run: python tests/run_all.py -q
+
+  # OpenCV is documented as optional with a pure-NumPy fallback on every code
+  # path. That claim is only true while something checks it, so one job runs
+  # the whole suite with cv2 deliberately absent.
+  no-opencv:
+    name: tests without OpenCV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install core only
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+      - name: Confirm cv2 really is missing
+        run: |
+          python - <<'EOF'
+          import importlib.util, sys
+          if importlib.util.find_spec("cv2") is not None:
+              sys.exit("cv2 is installed; this job must run without it")
+          print("cv2 absent, as intended")
+          EOF
+      - name: Run every suite on the fallback paths
+        run: python tests/run_all.py -q
+
+  # The preview page and the Swift helpers are package data. Leaving them out
+  # of the wheel breaks nothing until someone installs it, so the build is
+  # checked by installing it somewhere else and importing from there.
+  package:
+    name: wheel builds, ships its assets, and imports clean
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+      - name: Assets must survive packaging
+        run: |
+          python - <<'EOF'
+          import glob, sys, zipfile
+          whl = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(whl).namelist()
+          need = ["skarla/web/preview.html"] + [
+              f"skarla/_{n}.swift"
+              for n in ("matte", "pose", "face", "grab", "audio_grab")
+          ]
+          missing = [n for n in need if n not in names]
+          if missing:
+              sys.exit(f"{whl} is missing package data: {missing}")
+          if not any("LICENSE" in n for n in names):
+              sys.exit("wheel carries no licence")
+          print(f"{whl}: {len(names)} files, all required assets present")
+          EOF
+      - name: Install the wheel somewhere else and use it
+        run: |
+          python -m venv /tmp/v
+          /tmp/v/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/v/bin/python - <<'EOF'
+          import os
+          import skarla
+          from skarla.server import WEB
+          from skarla.tools import REGISTRY
+          assert os.path.exists(os.path.join(WEB, "preview.html")), "preview page lost"
+          sc = skarla.Scene(width=64, height=48, fps=8, duration=0.5)
+          @sc.draw
+          def _(c, t, i):
+              c.clear("#000")
+              c.circle(32, 24, 10, fill="#fff")
+          assert sc.render_frame(1).size == (64, 48)
+          print(f"skarla {skarla.__version__} works installed, {len(REGISTRY)} tools")
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*

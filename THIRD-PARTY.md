@@ -40,8 +40,10 @@ a courtesy.
 |---|---|---|---|
 | OpenCV (`opencv-python`) | 4.13.0.90 | library Apache-2.0; the `opencv-python` wheel packaging is MIT (© Olli-Pekka Heinisuo) | **optional** |
 
-Every one of the five `import cv2` sites is wrapped in `try/except` with a
-pure-NumPy fallback, so skarla runs without it. This is worth keeping that way:
+Every one of the five `import cv2` sites is wrapped in `try/except`, and every
+call site has a NumPy fallback in `skarla/_imageops.py`. CI runs the whole
+suite with cv2 absent, because this claim was once false in four separate
+places -- see CONTRIBUTING.md. This is worth keeping that way:
 the published wheels bundle third-party binaries, and the wheel's own
 `LICENSE-3RD-PARTY.txt` includes FFmpeg and GPL-family components. Depending on
 OpenCV optionally keeps those out of skarla's distribution story entirely.

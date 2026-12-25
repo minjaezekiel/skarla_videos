@@ -298,10 +298,12 @@ class Camera:
                 k = int(r * 2) * 2 + 1
                 stack.append(_cv2.GaussianBlur(a, (k, k), r / 2.0))
             else:
-                stack.append(np.stack(
-                    [np.asarray(Image.fromarray(a[..., c]).filter(
-                        ImageFilter.GaussianBlur(r / 2.0)), np.float32)
-                     for c in range(a.shape[2])], axis=2))
+                # Was PIL, which raised "truth value of an array is
+                # ambiguous" because r comes from np.linspace and PIL compares
+                # the radius against a tuple. A NumPy Gaussian avoids the
+                # scalar-type trap and matches cv2 to float32 precision.
+                from ._imageops import gaussian
+                stack.append(gaussian(a, float(r) / 2.0))
         pos = np.clip(coc / max(top, 1e-6), 0, 1) * (levels - 1)
         lo = np.floor(pos).astype(np.int32)
         hi = np.minimum(lo + 1, levels - 1)

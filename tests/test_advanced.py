@@ -214,7 +214,21 @@ if V.available():
                                        for i in range(len(n.words)-1)))
     check("timings within duration", n.words[-1]["end"] <= n.duration + 1e-3)
     check("word_at finds a word", n.word_at(n.words[1]["start"] + 0.01) is not None)
-    check("word_at in a gap is None or adjacent", True)
+    _gaps = [i for i in range(len(n.words) - 1)
+             if n.words[i + 1]["start"] - n.words[i]["end"] > 1e-3]
+    if _gaps:
+        _i = _gaps[0]
+        _mid = (n.words[_i]["end"] + n.words[_i + 1]["start"]) / 2.0
+        _got = n.word_at(_mid)
+        check("word_at inside a gap returns None or one of the two words "
+              "bracketing it",
+              _got is None or _got in (n.words[_i], n.words[_i + 1]),
+              (round(_mid, 4), _got))
+    else:
+        check("narration left no inter-word gaps, so every instant in the clip "
+              "belongs to a word",
+              all(n.word_at((w["start"] + w["end"]) / 2.0) is not None
+                  for w in n.words))
     check("captions cover all words",
           sum(len(c["text"].split()) for c in n.captions()) == len(n.words))
     check("viseme returns a known key", n.viseme_at(n.words[0]["start"] + 0.01) in V.VISEME_OPEN)

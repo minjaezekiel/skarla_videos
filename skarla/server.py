@@ -11,7 +11,10 @@ from urllib.parse import urlparse, parse_qs
 
 from .loader import load_scene
 
-WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+# Inside the package, not beside it: resolving this one directory up worked
+# from a checkout and broke the moment skarla was pip-installed, because
+# one up from the package is site-packages.
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
 class State:

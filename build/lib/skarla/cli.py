@@ -1,0 +1,542 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""skarla command line. `python -m skarla <command> ...`"""
+from __future__ import annotations
+import argparse, json, os, sys, time
+
+
+def _scene(args):
+    from .loader import load_scene
+    s = load_scene(args.scene, getattr(args, "attr", None))
+    if getattr(args, "fps", None): s.fps = args.fps
+    if getattr(args, "duration", None): s.duration = args.duration
+    if getattr(args, "ss", None): s.ss = args.ss
+    return s
+
+
+def cmd_render(args):
+    from . import codec
+    s = _scene(args)
+    ext = os.path.splitext(args.output)[1].lower()
+    t0 = time.time()
+    frames = s.frames(scale=args.scale)
+    os.makedirs(os.path.dirname(os.path.abspath(args.output)) or ".", exist_ok=True)
+
+    if ext in (".apng", ".png") and ext == ".apng":
+        nbytes = codec.write_apng(frames, args.output, fps=s.fps, loops=args.loops,
+                                  level=args.level)
+        how = "skarla (own PNG chunk writer)"
+    elif ext == ".png":
+        nbytes = codec.write_png(s.render_frame(args.at_frame or 0, scale=args.scale), args.output)
+        how = "skarla (own PNG writer)"
+    elif ext == ".gif":
+        nbytes = codec.write_gif(frames, args.output, fps=s.fps, loops=args.loops,
+                                 colors=args.colors, dither=not args.no_dither)
+        how = "skarla (own LZW + GIF89a writer)"
+    elif ext in codec.DELEGATED:
+        n = codec.ffmpeg.write_video(frames, args.output, fps=s.fps, audio=args.audio)
+        nbytes = os.path.getsize(args.output)
+        how = f"ffmpeg ({n} frames piped as rawvideo)"
+    else:
+        print(f"unsupported extension {ext}; try .apng .gif .mp4 .webm .mov .png", file=sys.stderr)
+        return 2
+
+    dt = time.time() - t0
+    print(f"wrote {args.output}  {nbytes/1024:.1f} KiB  {s.frame_count} frames  "
+          f"{s.width}x{s.height}@{s.fps}  in {dt:.2f}s")
+    print(f"encoder: {how}")
+    return 0
+
+
+def cmd_sheet(args):
+    from .inspect import sheet
+    s = _scene(args)
+    img = sheet(s, count=args.count, cols=args.cols, scale=args.scale)
+    img.save(args.output)
+    print(f"wrote {args.output}  {img.width}x{img.height}  ({args.count} frames of {s.frame_count})")
+    print("open it, or hand the path to a vision model: one image covers the whole shot")
+    return 0
+
+
+def cmd_probe(args):
+    from .inspect import probe, format_probe
+    s = _scene(args)
+    r = probe(s, samples=args.samples, verbose=args.verbose)
+    if args.json:
+        print(json.dumps(r, indent=2))
+    else:
+        print(format_probe(r))
+    return 0 if r["ok"] else 1
+
+
+def cmd_track(args):
+    from .vision import track, path_summary
+    s = _scene(args)
+    rows = track(s, args.color, tol=args.tol, samples=args.samples)
+    summary = path_summary(rows)
+    if args.json:
+        print(json.dumps({"summary": summary, "rows": rows}, indent=2))
+    else:
+        print(f"tracking {args.color} (tol {args.tol}) in '{s.name}'")
+        for k, v in summary.items():
+            print(f"  {k:18} {v}")
+        print("\n  frame     t      cx      cy    area")
+        for r in rows:
+            cx = "-" if r["cx"] is None else f"{r['cx']:7.2f}"
+            cy = "-" if r["cy"] is None else f"{r['cy']:7.2f}"
+            print(f"  {r['i']:5}  {r['t']:6.3f} {cx} {cy} {r['area']:7}")
+    return 0
+
+
+def cmd_frame(args):
+    s = _scene(args)
+    i = args.frame if args.frame is not None else int(round((args.at or 0) * s.fps))
+    img = s.render_frame(i, scale=args.scale)
+    img.save(args.output)
+    print(f"wrote {args.output}  frame #{i}  t={i/s.fps:.4f}s  {img.width}x{img.height}")
+    return 0
+
+
+def cmd_preview(args):
+    from .server import serve
+    serve(args.scene, port=args.port, attr=getattr(args, "attr", None),
+          scale=args.scale, open_browser=not args.no_open)
+    return 0
+
+
+def cmd_ingest(args):
+    from .ingest import analyze, to_scaffold
+    prof = analyze(args.video, count=args.count, scale=args.scale)
+    print(prof.summary())
+    if args.output:
+        prof.save(args.output); print(f"\nprofile -> {args.output}")
+    if args.sheet:
+        from .ingest import decode
+        from .inspect import load_font
+        import math as _m
+        from PIL import Image, ImageDraw
+        frames, times, _ = decode(args.video, count=min(12, args.count), scale=0.35)
+        if frames:
+            tw, th = frames[0].size
+            cols = 4; rows = _m.ceil(len(frames) / cols); pad = 6
+            out = Image.new("RGB", (cols*tw+pad*(cols+1), rows*(th+16)+pad*(rows+1)), "#15181f")
+            d = ImageDraw.Draw(out); f = load_font("mono", 11)
+            for k, im in enumerate(frames):
+                r, c = divmod(k, cols)
+                x = pad + c*(tw+pad); y = pad + r*(th+16+pad)
+                out.paste(im, (x, y))
+                d.text((x+1, y+th+2), f"t={times[k]:.1f}s", font=f, fill="#9aa4b2")
+            out.save(args.sheet); print(f"contact sheet -> {args.sheet}")
+    if args.scaffold:
+        src = to_scaffold(prof, name=args.name or "matched", scene_path=args.scaffold,
+                          profile_path=args.output or "out/profile.json")
+        import os as _os
+        _os.makedirs(_os.path.dirname(_os.path.abspath(args.scaffold)) or ".", exist_ok=True)
+        with open(args.scaffold, "w") as fh:
+            fh.write(src)
+        print(f"scene scaffold -> {args.scaffold}")
+        print("  it already matches the reference grade; fill in content() with the subject")
+    return 0
+
+
+def cmd_i2m(args):
+    """Still image -> moving shot, with the depth/layer guesses shown first."""
+    from .image2motion import ingest, MOVES
+    from .inspect import probe, format_probe, sheet
+    m = ingest(args.image, n_layers=args.layers, matte=not args.no_matte)
+    st = m.stats()
+    print(f"{st['size'][0]}x{st['size'][1]}  matte={st['matte']}  "
+          f"subjects={st['subjects']}  faces={st['faces']}  layers={st['layers']}")
+    print("  depths  " + "  ".join(f"{d:.2f}" for d in st["layer_depths"]))
+    print("  area    " + "  ".join(f"{c:.0%}" for c in st["coverage"]))
+    if args.depth_map:
+        m.depth_preview().save(args.depth_map); print("wrote", args.depth_map)
+    if args.layer_sheet:
+        m.layer_sheet().save(args.layer_sheet); print("wrote", args.layer_sheet)
+    if args.move not in MOVES:
+        raise SystemExit(f"move must be one of {', '.join(MOVES)}")
+    band = tuple(args.water) if args.water else None
+    sc = m.scene(duration=args.duration, fps=args.fps, move=args.move,
+                 amount=args.amount, zoom=args.zoom, water=band,
+                 light=args.light, scale=args.scale)
+    if args.sheet:
+        sheet(sc, count=8, cols=4).save(args.sheet); print("wrote", args.sheet)
+    if args.out:
+        frames = list(sc.frames())
+        low = args.out.lower()
+        if low.endswith(".gif"):
+            from .codec.gif import write_gif; write_gif(frames, args.out, fps=args.fps)
+        elif low.endswith((".png", ".apng")):
+            from .codec.apng import write_apng; write_apng(frames, args.out, fps=args.fps)
+        else:
+            from .codec.ffmpeg import encode; encode(frames, args.out, fps=args.fps)
+        print("wrote", args.out)
+    print(format_probe(probe(sc)))
+
+
+def cmd_camera(args):
+    """Describe a rig, and optionally shoot a scene through it."""
+    from .camera import preset as mkpreset, Camera, Lens, Sensor, preset_apply, \
+        PRESETS, LADDER
+    from .encode_qc import preflight, format_preflight
+    kw = {}
+    for src, dst in [("focal", "focal_length"), ("f_stop", "f_stop"),
+                     ("focus", "focus_distance"), ("sensor", "format"),
+                     ("iso", "iso"), ("shutter", "shutter_angle"), ("fps", "fps")]:
+        v = getattr(args, src, None)
+        if v is not None:
+            kw[dst] = v
+    cam = (mkpreset(args.preset, **kw) if args.preset
+           else preset_apply(Camera(Lens(), Sensor()), kw))
+    print(cam.format_describe())
+    if not args.scene:
+        return
+    sc = _scene(args)
+    print("\ncost:", cam.cost_estimate(sc, args.quality))
+    frames = cam.take(sc, args.quality)
+    if args.out:
+        low = args.out.lower()
+        if low.endswith(".gif"):
+            from .codec.gif import write_gif; write_gif(frames, args.out, fps=int(sc.fps))
+        elif low.endswith((".png", ".apng")):
+            from .codec.apng import write_apng; write_apng(frames, args.out, fps=int(sc.fps))
+        else:
+            from .codec.ffmpeg import encode; encode(frames, args.out, fps=int(sc.fps))
+        print("wrote", args.out)
+    print()
+    print(format_preflight(preflight(frames, fps=sc.fps, bitrate_kbps=args.bitrate)))
+
+
+def cmd_preflight(args):
+    """What the encoder will do to this, measured without encoding it."""
+    from .encode_qc import preflight, format_preflight
+    sc = _scene(args)
+    n = sc.frame_count
+    k = min(args.samples, n)
+    idx = [int(round(i * (n - 1) / max(k - 1, 1))) for i in range(k)]
+    frames = [sc.render_frame(i) for i in idx]
+    d = preflight(frames, fps=sc.fps, bitrate_kbps=args.bitrate, scheme=args.scheme)
+    d["frames"] = n
+    print(format_preflight(d))
+
+
+def cmd_avatar(args):
+    """Analyse your own take, and optionally put new words in it."""
+    from .avatar import analyze, Avatar, plan_report
+    import json as _json
+    p = analyze(args.take, stride=args.stride, voice_profile=not args.no_voice)
+    print(_json.dumps(p.summary(), indent=1))
+    print("\ncoverage")
+    for n in p.coverage()["notes"]:
+        print("  -", n)
+    if not args.say:
+        return
+    if not p.images:
+        raise SystemExit("pass a directory of frames to render from")
+    av = Avatar(p, stabilise=not args.no_stabilise)
+    sc, narr = av.say(args.say, fps=args.fps)
+    print("\nplan:", plan_report(p, sc.plan))
+    if args.out:
+        frames = list(sc.frames())
+        low = args.out.lower()
+        if low.endswith(".gif"):
+            from .codec.gif import write_gif; write_gif(frames, args.out, fps=int(sc.fps))
+        elif low.endswith((".png", ".apng")):
+            from .codec.apng import write_apng; write_apng(frames, args.out, fps=int(sc.fps))
+        else:
+            from .codec.ffmpeg import encode; encode(frames, args.out, fps=int(sc.fps))
+        wav = os.path.splitext(args.out)[0] + ".wav"
+        narr.clip.save(wav)
+        print("wrote", args.out, "and", wav)
+
+
+def cmd_rigcheck(args):
+    """Say whether a photograph will rig, before the shoot rather than after."""
+    from .rig_qc import preflight, format_preflight, rank
+    if len(args.images) == 1:
+        d = preflight(args.images[0])
+        if args.json:
+            print(json.dumps(d, indent=2))
+        else:
+            print(format_preflight(d))
+        return 0 if d["score"] >= 0.5 else 1
+    r = rank(args.images)
+    if args.json:
+        print(json.dumps(r, indent=2))
+        return 0 if r["best_score"] >= 0.5 else 1
+    print(f"{len(r['ranked'])} candidates, best first\n")
+    for d in r["ranked"]:
+        print(format_preflight(d) if args.verbose else
+              f"  {d['score']:.2f}  {d['verdict']:<9} "
+              f"{'walks' if d.get('can_walk') else 'upper body only':<16} "
+              f"{d['file']}")
+    print(f"\nuse: {r['best']}" if r["best_score"] >= 0.5 else
+          "\nnone of these will rig; see the shot guide above")
+    return 0 if r["best_score"] >= 0.5 else 1
+
+
+def cmd_puppet(args):
+    """Rig a figure in an image and give it motion."""
+    from .puppet import rig_from_image, animate, DRIVERS
+    from .inspect import probe, format_probe, sheet
+    import json as _json
+    pup, skel = rig_from_image(args.image)
+    print(_json.dumps(skel.reliability(), indent=1))
+    print("proportions:", skel.proportions())
+    if args.driver not in DRIVERS:
+        raise SystemExit(f"driver must be one of {', '.join(sorted(DRIVERS))}")
+    if args.driver == "walk" and not args.from_video \
+            and skel.reliability()["lower_body"] < 4:
+        raise SystemExit("this image has no reliable legs; walking is not "
+                         "recoverable from it. Try --driver gesture or wave.")
+    if args.from_video:
+        from .motion import read_motion, retarget
+        clip = read_motion(args.from_video, stride=args.stride, mirror=args.mirror)
+        print("\nreference clip:", _json.dumps(clip.describe()["notes"]))
+        drv = retarget(clip, skel, mode=args.mode, amp=args.amp, speed=args.speed,
+                       root_motion=args.root_motion)
+        print("driving", len(drv.bones), "bones:", drv.bones)
+        sc = animate(pup, drv, duration=args.duration or clip.duration, fps=args.fps)
+    else:
+        sc = animate(pup, args.driver, duration=args.duration or 3.0, fps=args.fps,
+                     amp=args.amp, travel=args.travel,
+                     **({"period": args.period} if args.period else {}))
+    if args.sheet:
+        sheet(sc, count=8, cols=8).save(args.sheet); print("wrote", args.sheet)
+    if args.out:
+        frames = list(sc.frames())
+        low = args.out.lower()
+        if low.endswith(".gif"):
+            from .codec.gif import write_gif; write_gif(frames, args.out, fps=args.fps)
+        elif low.endswith((".png", ".apng")):
+            from .codec.apng import write_apng; write_apng(frames, args.out, fps=args.fps)
+        else:
+            from .codec.ffmpeg import encode; encode(frames, args.out, fps=args.fps)
+        print("wrote", args.out)
+    print(format_probe(probe(sc)))
+
+
+def cmd_compare(args):
+    from .ingest import StyleProfile, compare, format_compare, SCENE_FIXES
+    s = _scene(args)
+    prof = StyleProfile.load(args.profile)
+    n = s.frame_count
+    idx = sorted(set(round(i*(n-1)/max(1, args.samples-1)) for i in range(min(args.samples, n))))
+    frames = [s.render_frame(i) for i in idx]
+    res = compare(frames, prof)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"comparing '{s.name}' against {os.path.basename(prof.source)}\n")
+        print(format_compare(res))
+        bad = [m["metric"] for m in res["metrics"] if not m["ok"] and m["metric"] in SCENE_FIXES]
+        if bad:
+            print("\nif post-processing cannot close these, change the scene:")
+            for b in bad:
+                print(f"  {b}: {SCENE_FIXES[b]}")
+    return 0 if res["score"] > 0.8 else 1
+
+
+def cmd_bits(args):
+    from .bitstream import explain, format_explain, verify
+    if args.verify:
+        print(json.dumps(verify(args.path), indent=2))
+    else:
+        print(format_explain(explain(args.path, max_rows=args.rows)))
+    return 0
+
+
+def cmd_info(args):
+    from . import codec, __version__
+    print(f"skarla {__version__}")
+    print(f"  self-written encoders : {' '.join(sorted(codec.SELF_WRITTEN))}")
+    v = codec.ffmpeg.version()
+    print(f"  ffmpeg                : {v if v else 'NOT FOUND (install for .mp4/.webm/.mov)'}")
+    if args.scene:
+        s = _scene(args)
+        print(f"  scene                 : {json.dumps(s.info())}")
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="skarla", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def common(sp, scene=True):
+        if scene:
+            sp.add_argument("scene", help="path to a .py file defining a Scene")
+            sp.add_argument("--attr", help="name of the Scene variable, if not `scene`")
+            sp.add_argument("--fps", type=float, help="override fps")
+            sp.add_argument("--duration", type=float, help="override duration (s)")
+            sp.add_argument("--ss", type=int, help="override supersampling factor")
+        return sp
+
+    r = common(sub.add_parser("render", help="render to a video/animation file"))
+    r.add_argument("-o", "--output", default="out/render.apng")
+    r.add_argument("--scale", type=float, default=1.0)
+    r.add_argument("--loops", type=int, default=0, help="0 = forever (gif/apng)")
+    r.add_argument("--level", type=int, default=6, help="zlib level for apng")
+    r.add_argument("--colors", type=int, default=256, help="gif palette size")
+    r.add_argument("--no-dither", action="store_true")
+    r.add_argument("--audio", help="audio file to mux (ffmpeg targets only)")
+    r.add_argument("--at-frame", type=int, help="for .png output")
+    r.set_defaults(fn=cmd_render)
+
+    s = common(sub.add_parser("sheet", help="contact sheet: the whole shot as one image"))
+    s.add_argument("-o", "--output", default="out/sheet.png")
+    s.add_argument("--count", type=int, default=12)
+    s.add_argument("--cols", type=int, default=4)
+    s.add_argument("--scale", type=float, default=None)
+    s.set_defaults(fn=cmd_sheet)
+
+    pr = common(sub.add_parser("probe", help="text diagnostics, zero vision cost"))
+    pr.add_argument("--samples", type=int, default=16)
+    pr.add_argument("--json", action="store_true")
+    pr.add_argument("--verbose", action="store_true")
+    pr.set_defaults(fn=cmd_probe)
+
+    tr = common(sub.add_parser("track", help="measure a coloured object's motion"))
+    tr.add_argument("color", help="e.g. '#ff6b4a'")
+    tr.add_argument("--tol", type=int, default=40)
+    tr.add_argument("--samples", type=int, default=12)
+    tr.add_argument("--json", action="store_true")
+    tr.set_defaults(fn=cmd_track)
+
+    f = common(sub.add_parser("frame", help="render one frame"))
+    f.add_argument("-o", "--output", default="out/frame.png")
+    f.add_argument("--frame", type=int)
+    f.add_argument("--at", type=float, help="time in seconds")
+    f.add_argument("--scale", type=float, default=1.0)
+    f.set_defaults(fn=cmd_frame)
+
+    pv = common(sub.add_parser("preview", help="live browser preview with hot reload"))
+    pv.add_argument("--port", type=int, default=8787)
+    pv.add_argument("--scale", type=float, default=1.0)
+    pv.add_argument("--no-open", action="store_true")
+    pv.set_defaults(fn=cmd_preview)
+
+    ing = sub.add_parser("ingest", help="decode a video and measure its look")
+    ing.add_argument("video")
+    ing.add_argument("-o", "--output", default="out/profile.json")
+    ing.add_argument("--count", type=int, default=28, help="frames to sample")
+    ing.add_argument("--scale", type=float, default=0.5)
+    ing.add_argument("--sheet", help="also write a contact sheet of the source")
+    ing.add_argument("--scaffold", help="also write a scene pre-matched to this look")
+    ing.add_argument("--name", help="scene name for the scaffold")
+    ing.set_defaults(fn=cmd_ingest)
+
+    im = sub.add_parser("i2m", help="still image -> moving shot by depth parallax")
+    im.add_argument("image")
+    im.add_argument("-o", "--out", help="output .gif/.apng/.mp4")
+    im.add_argument("--move", default="drift",
+                    help="orbit | push | pan | drift | still")
+    im.add_argument("--duration", type=float, default=4.0)
+    im.add_argument("--fps", type=int, default=20)
+    im.add_argument("--amount", type=float, default=0.03, help="parallax travel")
+    im.add_argument("--zoom", type=float, default=0.05)
+    im.add_argument("--light", type=float, default=0.0)
+    im.add_argument("--scale", type=float, default=0.5)
+    im.add_argument("--layers", type=int, default=4)
+    im.add_argument("--water", type=float, nargs=2, metavar=("TOP", "BOTTOM"),
+                    help="add shimmer between these rows, 0..1")
+    im.add_argument("--no-matte", action="store_true",
+                    help="skip OS subject segmentation, use depth bands only")
+    im.add_argument("--depth-map", help="write the depth preview here")
+    im.add_argument("--layer-sheet", help="write the layer contact sheet here")
+    im.add_argument("--sheet", help="write a frame contact sheet here")
+    im.set_defaults(fn=cmd_i2m)
+
+    cam = sub.add_parser("camera", help="describe a camera rig, and shoot through it")
+    cam.add_argument("scene", nargs="?", help="scene file to shoot (optional)")
+    cam.add_argument("--attr", help="name of the Scene variable, if not `scene`")
+    cam.add_argument("--duration", type=float, help="override duration (s)")
+    cam.add_argument("--ss", type=int, help="override supersampling factor")
+    cam.add_argument("--fps", type=float, help="camera fps (also overrides the scene)")
+    cam.add_argument("--preset", help="cinema|anamorphic|documentary|phone|macro|"
+                                      "vintage|broadcast|imax")
+    cam.add_argument("--focal", type=float, help="focal length in mm")
+    cam.add_argument("--f-stop", type=float, dest="f_stop")
+    cam.add_argument("--focus", type=float, help="focus distance in metres")
+    cam.add_argument("--sensor", help="full-frame|super35|aps-c|micro43|phone|imax|...")
+    cam.add_argument("--iso", type=float)
+    cam.add_argument("--shutter", type=float, help="shutter angle in degrees")
+    cam.add_argument("--quality", default="draft", help="thumb|draft|preview|final")
+    cam.add_argument("--bitrate", type=float, help="kbps, to judge the rate")
+    cam.add_argument("-o", "--out")
+    cam.set_defaults(fn=cmd_camera)
+
+    pf = common(sub.add_parser("preflight", help="what an encoder will do to a scene"))
+    pf.add_argument("--bitrate", type=float, help="kbps you plan to encode at")
+    pf.add_argument("--scheme", default="4:2:0", help="4:4:4|4:2:2|4:2:0|4:1:1")
+    pf.add_argument("--samples", type=int, default=8)
+    pf.set_defaults(fn=cmd_preflight)
+
+    av = sub.add_parser("avatar", help="your own take in, new words out (consented)")
+    av.add_argument("take", help="a video of you speaking, or a directory of frames")
+    av.add_argument("--say", help="new words to put in the take")
+    av.add_argument("-o", "--out", help="output .gif/.apng/.mp4 (audio written alongside)")
+    av.add_argument("--fps", type=float)
+    av.add_argument("--stride", type=int, default=1, help="analyse every Nth frame")
+    av.add_argument("--no-voice", action="store_true", help="skip voice measurement")
+    av.add_argument("--no-stabilise", action="store_true")
+    av.set_defaults(fn=cmd_avatar, duration=None, ss=None, attr=None)
+
+    rc = sub.add_parser("rigcheck",
+                        help="will this photo rig? check before you shoot")
+    rc.add_argument("images", nargs="+",
+                    help="candidate photographs; several are ranked")
+    rc.add_argument("--json", action="store_true")
+    rc.add_argument("-v", "--verbose", action="store_true",
+                    help="full report for every candidate, not just the best")
+    rc.set_defaults(fn=cmd_rigcheck, attr=None, duration=None, fps=None, ss=None)
+
+    pp = sub.add_parser("puppet", help="rig a figure in an image and move it")
+    pp.add_argument("image")
+    pp.add_argument("-o", "--out")
+    pp.add_argument("--driver", default="idle", help="idle|wave|gesture|walk")
+    pp.add_argument("--duration", type=float, default=None)
+    pp.add_argument("--fps", type=int, default=20)
+    pp.add_argument("--amp", type=float, default=1.0)
+    pp.add_argument("--period", type=float)
+    pp.add_argument("--travel", type=float, default=0.0,
+                    help="fraction of frame width to move across")
+    pp.add_argument("--from-video", help="reference footage to copy motion from")
+    pp.add_argument("--mode", default="absolute", help="absolute|delta")
+    pp.add_argument("--speed", type=float, default=1.0)
+    pp.add_argument("--stride", type=int, default=1)
+    pp.add_argument("--mirror", action="store_true")
+    pp.add_argument("--root-motion", default="none",
+                    dest="root_motion", help="none|vertical|horizontal|full")
+    pp.add_argument("--sheet", help="write a contact sheet here")
+    pp.set_defaults(fn=cmd_puppet, attr=None, duration_override=None, ss=None)
+
+    cp = common(sub.add_parser("compare", help="score a scene against a style profile"))
+    cp.add_argument("--profile", required=True, help="profile.json from `skarla ingest`")
+    cp.add_argument("--samples", type=int, default=4)
+    cp.add_argument("--json", action="store_true")
+    cp.set_defaults(fn=cmd_compare)
+
+    b = sub.add_parser("bits", help="show a media file's binary structure")
+    b.add_argument("path")
+    b.add_argument("--rows", type=int, default=40)
+    b.add_argument("--verify", action="store_true", help="integrity check instead")
+    b.set_defaults(fn=cmd_bits)
+
+    i = sub.add_parser("info", help="environment + scene summary")
+    i.add_argument("scene", nargs="?")
+    i.add_argument("--attr")
+    i.set_defaults(fn=cmd_info, fps=None, duration=None, ss=None)
+
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        return args.fn(args)
+    except Exception as e:
+        print(f"{type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -90,8 +90,10 @@ def _resize(a: np.ndarray, w: int, h: int) -> np.ndarray:
     if _cv2 is not None:
         return _cv2.resize(np.ascontiguousarray(a, np.float32), (w, h),
                            interpolation=_cv2.INTER_LINEAR)
-    im = Image.fromarray(np.clip(a * 255, 0, 255).astype(np.uint8))
-    return np.asarray(im.resize((w, h), Image.BILINEAR), np.float32) / 255.0
+    # Not via uint8: this resizes depth maps and linear-light buffers too, and
+    # a round trip through 8 bits clips everything outside [0, 1].
+    from ._imageops import bilinear
+    return bilinear(a, w, h)
 
 
 # ---- subject matting (macOS Vision) -----------------------------------------
@@ -268,8 +270,11 @@ def _up2(a: np.ndarray, shape) -> np.ndarray:
     if _cv2 is not None:
         return _cv2.resize(np.ascontiguousarray(a, np.float32), (w, h),
                            interpolation=_cv2.INTER_LINEAR)
-    r = np.repeat(np.repeat(a, 2, axis=0), 2, axis=1)
-    return r[:h, :w]
+    # Nearest-neighbour here broke pull-push inpainting: the pyramid relies on
+    # a smooth upsample, and doubling pixels reconstructed a gradient with 14x
+    # the error.
+    from ._imageops import bilinear
+    return bilinear(a, w, h)
 
 
 def fill_holes(rgb: np.ndarray, known: np.ndarray) -> np.ndarray:
@@ -374,9 +379,13 @@ def make_layers(img, depth: np.ndarray, masks=None, n=4, feather=1.6,
                        "rgba": np.dstack([a, np.full((H, W), 255.0)]).astype(np.uint8),
                        "coverage": 1.0, "role": "backstop"})
     for dv, alpha in specs:
-        if feather > 0 and _cv2 is not None:
+        if feather > 0:
             r = int(feather * 2) * 2 + 1
-            alpha = _cv2.GaussianBlur(alpha, (r, r), feather)
+            if _cv2 is not None:
+                alpha = _cv2.GaussianBlur(alpha, (r, r), feather)
+            else:
+                from ._imageops import gaussian
+                alpha = gaussian(alpha, feather, ksize=r)
         known = (alpha > 0.02).astype(np.float32)
         rgb = fill_holes(a, known)
         layers.append({"depth": dv,

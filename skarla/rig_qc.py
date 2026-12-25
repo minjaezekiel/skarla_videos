@@ -318,12 +318,17 @@ def check_matte(matte: np.ndarray | None) -> Finding:
                        "separated from the background. Use a plainer background "
                        "with more contrast against the subject")
     cov = float((matte > 0.5).mean())
-    parts = 1
+    # This had no fallback and reported "one piece" for every matte when cv2
+    # was absent, which is worse than refusing to answer: a fragmented subject
+    # would have passed silently.
     if _cv2 is not None:
         n, lab = _cv2.connectedComponents((matte > 0.5).astype(np.uint8))
-        sizes = [int((lab == i).sum()) for i in range(1, n)]
-        big = [s for s in sizes if s > 0.05 * max(sum(sizes), 1)]
-        parts = max(len(big), 1)
+    else:
+        from ._imageops import label
+        n, lab = label(matte > 0.5)
+    sizes = [int((lab == i).sum()) for i in range(1, n)]
+    big = [s for s in sizes if s > 0.05 * max(sum(sizes), 1)]
+    parts = max(len(big), 1)
     cov_score = 1.0 if 0.06 <= cov <= 0.72 else _ramp(
         min(cov, 1 - cov), 0.01, 0.06)
     frag = 1.0 if parts == 1 else max(0.2, 1.0 - 0.3 * (parts - 1))
@@ -386,12 +391,17 @@ def check_sharpness(img: Image.Image, matte: np.ndarray | None) -> Finding:
 
 
 def check_background(img: Image.Image, matte: np.ndarray | None) -> Finding:
-    if matte is None or _cv2 is None:
+    if matte is None:
         return Finding("background", 1.0, 0.5, {}, None)
     a = np.asarray(img.convert("RGB"), np.float32)
     g = a.mean(axis=2)
     sub = (matte > 0.5).astype(np.uint8)
-    ring = _cv2.dilate(sub, np.ones((3, 3), np.uint8), iterations=12) - sub
+    # Without cv2 this check used to return a free pass. It now measures.
+    if _cv2 is not None:
+        ring = _cv2.dilate(sub, np.ones((3, 3), np.uint8), iterations=12) - sub
+    else:
+        from ._imageops import dilate
+        ring = dilate(sub > 0, 12).astype(np.uint8) - sub
     if ring.sum() < 50:
         return Finding("background", 1.0, 0.5, {}, None)
     vals = g[ring > 0]
