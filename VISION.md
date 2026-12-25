@@ -73,6 +73,9 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Photographic statistics** | `realism.py` | what separates camera from CG, measured, and a grade fitted to close it |
 | **Style from references** | `library.py` | learn a look from a dozen local files as a distribution; no training, nothing uploaded |
 | **The edit itself** | `timeline.py` | shots in order with transitions, tracks and ducked sound, plus a check for the faults no single frame contains |
+| **Composable assets** | `assets/` | an enumerable, fittable manifest of parametric geometry and camera moves, so a model composes instead of authoring polygons |
+| **Imported geometry** | `meshio.py` | OBJ/MTL, glTF 2.0 and GLB, because a believable human is modelled or scanned, never derived |
+| **Polygonisation** | `sdf.mesh()` | surface nets from a distance field to triangles: organic form without seams |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
 | Audio synthesis | `audio.py` | oscillators, ADSR, filters, delay, reverb, limiter |
 | **Own RIFF/WAV writer** | `audio.py` | 16/24/32-bit, hand-built header |

@@ -1069,6 +1069,139 @@ def t_reference_compare(scene=None, clip=None, library="references", tag=None,
                          "tolerance=library.tolerance(tag) to make_photographic"})
 
 
+# -- composing from assets ------------------------------------------------
+@tool("asset_catalog", "List every parametric asset you can build -- trees, "
+      "rocks, ground, buildings, walls, fences, props, human figures -- with "
+      "each parameter, its default, its range and its units, plus the camera "
+      "moves. ALWAYS call this before authoring geometry by hand: composing "
+      "from these is faster, cheaper and verifiable, and hand-written "
+      "polygons usually are not.",
+      S(tag=STR, name=STR, text=BOOL))
+def t_asset_catalog(tag=None, name=None, text=False):
+    from . import assets
+    from .assets import moves
+    if name:
+        try:
+            return _txt(assets.describe(name) if text
+                        else {name: assets.catalog()[name]})
+        except KeyError as e:
+            return _txt(str(e))
+    cat = assets.catalog(tag)
+    if text:
+        return _txt("\n\n".join(assets.describe(n) for n in sorted(cat)))
+    return _txt({"assets": cat, "tags": assets.tags(),
+                 "camera_moves": moves.catalog(),
+                 "note": "place assets with render_scene_assets; every asset "
+                         "stands on y=0 and reports named anchors"})
+
+
+@tool("preview_asset", "Render one asset, or the whole catalogue as a "
+      "labelled contact sheet, so you can SEE what a name means before "
+      "building a scene with it. Costs one small render.",
+      S(name=STR, tag=STR, params={"type": "object"}, output=STR,
+        cell=INT, cols=INT), returns_image=True)
+def t_preview_asset(name=None, tag=None, params=None, output=None,
+                    cell=200, cols=5):
+    from .assets import preview
+    img = (preview.preview(name, int(cell), int(cell), **(params or {}))
+           if name else preview.sheet(tag=tag, cell=int(cell),
+                                      cols=int(cols), ss=1))
+    if output:
+        img.save(_path(output))
+    return _img(img)
+
+
+@tool("import_mesh", "Load a 3D model from this machine -- .obj, .gltf or "
+      ".glb -- and use it like any built-in asset. THIS is how you get a "
+      "realistic human, animal or vehicle: real geometry from a scan, a "
+      "sculpt or an asset pack. Procedural figures are stylised and always "
+      "will be; a believable person is modelled or measured, not derived. "
+      "`height` rescales to metres, which exported models almost never use.",
+      S(path=STR, height=NUM, scale=NUM, up=STR, flip_z=BOOL, ground=BOOL,
+        centre=BOOL))
+def t_import_mesh(path=None, height=None, scale=None, up="Y", flip_z=False,
+                  ground=True, centre=True):
+    from . import meshio
+    if not path:
+        return _txt(f"give a path to a mesh file ({', '.join(meshio.SUPPORTED)})")
+    try:
+        m = meshio.load(_path(path), height=height, scale=scale, up=up,
+                        flip_z=bool(flip_z), ground=bool(ground),
+                        centre=bool(centre))
+    except (ValueError, OSError, KeyError) as e:
+        return _txt({"loaded": False, "error": str(e)})
+    return _txt({"loaded": True, **m.summary(), "anchors": sorted(m.anchors),
+                 "next": "pass this path as {\"model\": ...} in a "
+                         "render_scene_assets placement"})
+
+
+@tool("render_scene_assets", "Build and render a scene by PLACING assets "
+      "rather than authoring geometry. Each placement is {asset|model, at: "
+      "[x,y,z], facing, scale, params}: `asset` names a catalogue entry, "
+      "`model` is a path to an .obj/.gltf/.glb. Use `on_ground` to sit a "
+      "placement on rolling terrain instead of at y=0. The camera is a "
+      "named move sampled at `t`.",
+      S(placements={"type": "array", "items": {"type": "object"}},
+        camera={"type": "object"}, output=STR, width=INT, height=INT,
+        sky=BOOL, sun=ARR_NUM, ss=INT), returns_image=True)
+def t_render_scene_assets(placements=None, camera=None, output=None,
+                          width=640, height=360, sky=True, sun=None, ss=2):
+    import numpy as _np
+
+    from . import assets, meshio, post, three
+    from .assets import moves
+    if not placements:
+        return _txt("give placements: [{asset: 'tree', at: [0,0,-5]}, ...]")
+    st = three.Stage()
+    if sky:
+        st.set_sky(top="#3c6aa8", horizon="#cfd8e8",
+                   sun=tuple(sun) if sun else (-0.4, 0.55, -0.7))
+    st.ambient_strength = 0.42
+    st.light(direction=tuple(-_np.asarray(sun, float)) if sun
+             else (-0.45, -0.85, -0.4), intensity=1.15, shadows=True,
+             shadow_size=768)
+    ground_asset, built = None, []
+    for i, pl in enumerate(placements):
+        try:
+            if pl.get("model"):
+                a = meshio.load(_path(pl["model"]),
+                                height=pl.get("params", {}).get("height"))
+            else:
+                a = assets.make(pl.get("asset", ""), **(pl.get("params") or {}))
+        except (KeyError, ValueError, OSError) as e:
+            return _txt({"rendered": False,
+                         "error": f"placement {i}: {e}"})
+        at = list(pl.get("at") or (0.0, 0.0, 0.0))
+        if pl.get("on_ground") and ground_asset is not None:
+            at = list(ground_asset.on(at[0], at[2], default=0.0))
+        a.place(st, at=tuple(float(x) for x in at),
+                facing=float(pl.get("facing", 0.0)),
+                scale=float(pl.get("scale", 1.0)))
+        if pl.get("asset") == "ground":
+            ground_asset = a
+        built.append({"i": i, "what": pl.get("asset") or pl.get("model"),
+                      "tris": a.n_tris,
+                      "size": [round(float(v), 3) for v in a.size]})
+    cam = camera or {}
+    st.camera = moves.camera_at(cam.get("move", "static"),
+                                float(cam.get("t", 0.0)),
+                                **{k: v for k, v in cam.items()
+                                   if k not in ("move", "t")})
+    rgb, depth = three.render(st, int(width), int(height), ss=int(ss))
+    img = post.finish(rgb, depth, exposure_stops=-0.25, tone="aces",
+                      vignette_amount=0.26, grain_amount=0.012, ca=0.8,
+                      saturation=1.06, contrast=1.04, sharpen_amount=0.3,
+                      seed=1)
+    arr = _np.asarray(img)
+    if arr.dtype != _np.uint8:
+        arr = (_np.clip(arr, 0, 1) * 255 + 0.5).astype(_np.uint8)
+    from PIL import Image
+    pil = Image.fromarray(arr, "RGB")
+    if output:
+        pil.save(_path(output))
+    return _img(pil)
+
+
 # -- the edit ------------------------------------------------------------
 _SHOT_SPEC = ("Each shot: {scene|clip|image, duration, name, transition, over, "
               "offset, speed, opacity, track, at}. `scene` is a .py scene "

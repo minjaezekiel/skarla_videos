@@ -336,6 +336,52 @@ def cmd_physics(args):
     return 1
 
 
+def cmd_assets(args):
+    """List, describe or preview the parametric asset catalogue."""
+    from . import assets
+    from .assets import moves
+    if args.preview:
+        from .assets import preview
+        img = (preview.preview(args.name, 320, 320) if args.name
+               else preview.sheet(tag=args.tag, cell=220, cols=5, ss=1))
+        img.save(args.preview)
+        print(f"wrote {args.preview}")
+        return 0
+    if args.name:
+        try:
+            print(assets.describe(args.name))
+        except KeyError as e:
+            print(e)
+            return 1
+        sp = assets.space(args.name)
+        if sp:
+            print("  fittable: " + ", ".join(sorted(sp)))
+        return 0
+    for n in assets.names(args.tag):
+        spec = assets.REGISTRY[n]
+        print(f"  {n:<13} {spec.doc.split('.')[0][:62]}")
+    print(f"\n  camera moves: {', '.join(moves.names())}")
+    print(f"  tags: {', '.join(assets.tags())}")
+    return 0
+
+
+def cmd_mesh(args):
+    """Inspect a mesh file, or convert it to OBJ at a real-world size."""
+    from . import meshio
+    try:
+        m = meshio.load(args.path, height=args.height, up=args.up)
+    except (ValueError, OSError) as e:
+        print(f"cannot load {args.path}: {e}")
+        return 1
+    for k, v in m.summary().items():
+        print(f"  {k:<12} {v}")
+    print(f"  {'anchors':<12} {', '.join(sorted(m.anchors))}")
+    if args.output:
+        meshio.save_obj(m, args.output)
+        print(f"\nwrote {args.output}")
+    return 0
+
+
 def cmd_edit(args):
     """Build a multi-shot edit from a spec file: check it, then render it."""
     from .tools import _build_timeline
@@ -687,6 +733,22 @@ def build_parser():
     ph.add_argument("--per-frame-only", action="store_true",
                     help="skip the swept check, to show what it would miss")
     ph.set_defaults(fn=cmd_physics, attr=None, duration=None, fps=None, ss=None)
+
+    asp = sub.add_parser("assets", help="the parametric asset catalogue")
+    asp.add_argument("name", nargs="?", help="one asset, in detail")
+    asp.add_argument("--tag", help="only assets with this tag")
+    asp.add_argument("--preview", metavar="FILE.png",
+                     help="render it, or the whole sheet, to an image")
+    asp.set_defaults(fn=cmd_assets, attr=None, duration=None, fps=None, ss=None)
+
+    ms = sub.add_parser("mesh", help="inspect or convert an .obj/.gltf/.glb")
+    ms.add_argument("path")
+    ms.add_argument("--height", type=float,
+                    help="rescale to this height in metres")
+    ms.add_argument("--up", default="Y", choices=["Y", "Z"],
+                    help="the file's up axis")
+    ms.add_argument("-o", "--output", help="write it back out as .obj")
+    ms.set_defaults(fn=cmd_mesh, attr=None, duration=None, fps=None, ss=None)
 
     ed = sub.add_parser("edit", help="sequence shots into a cut, with sound")
     ed.add_argument("spec", help="a JSON spec: {width,height,fps,shots,sounds}")

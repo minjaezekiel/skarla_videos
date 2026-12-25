@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 1331 assertions, 18 suites
+python3 tests/run_all.py                 # 1515 assertions, 19 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -359,6 +359,34 @@ The mean settles after about eight references, not a million, because what is
 being learned is a few dozen numbers rather than how to draw. See
 [CRITIC.md](CRITIC.md), [REALISM.md](REALISM.md) and [LIBRARY.md](LIBRARY.md).
 
+## Composing, instead of authoring every polygon
+
+`assets/` is what lets a model write a scene rather than a mesh. A complete
+machine-readable manifest of parametric trees, ground, buildings, walls,
+props, figures and camera moves — each with declared ranges, each standing on
+y=0, each byte-identical for a given seed.
+
+Because the ranges are declared, asset parameters feed `solve.fit` directly,
+so they are **recovered from a reference** rather than guessed. Fitting a
+pine to a render of a known tree recovers its height to 0.3% and its lean to
+0.2% of range — and leaves `trunk` 50% wrong, because on a pine the trunk is
+hidden behind the foliage and is genuinely unobservable. It recovers what is
+in the picture and nothing else.
+
+The procedural `figure` is honestly a stylised one: parametric pose, fingers,
+toes, a face, 2.5k triangles in `block` detail for crowds. It does not look
+like a real person and it will not — eyelids, lips, hair strands and
+subsurface skin are modelled or measured, not derived. So `meshio.py` imports
+**OBJ, glTF and GLB**: load a scan, a sculpt or an asset pack and the toolkit
+does what it is actually good at — pose, light, shadow, collide, grade,
+measure. For likeness from your own camera there is the avatar pipeline,
+which was always the right answer to that question.
+
+`sdf.mesh()` is the bridge that made this possible: surface-nets
+polygonisation from a distance field to triangles, verified against
+closed-form volumes (unit sphere to 0.0% at resolution 128). See
+[ASSETS.md](ASSETS.md).
+
 ## Faults that are not in any frame
 
 Everything above makes *a shot*. `timeline.py` makes the film: shots in order,
@@ -460,6 +488,8 @@ skarla/
   realism.py   the statistics that separate camera from CG, and the grade
   library.py   learn a style from references you chose, no training
   timeline.py  many shots into a cut: transitions, tracks, ducked sound
+  assets/      parametric trees, buildings, props, figures, camera moves
+  meshio.py    import real geometry: OBJ/MTL, glTF 2.0, GLB
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
   ingest.py    decode, style profiles, scaffolding, matching, autotune
@@ -468,7 +498,7 @@ skarla/
   mcp_server.py / ollama_agent.py     transports
   codec/       apng.py  gif.py  ffmpeg.py
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         1331 assertions, no test framework needed
+tests/         1515 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 

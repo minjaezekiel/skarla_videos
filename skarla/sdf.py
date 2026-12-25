@@ -61,7 +61,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .three import Camera, Light, Material, look_at, normalize
+from .three import Camera, Light, Material, Mesh, look_at, normalize
 
 __all__ = [
     # primitives
@@ -744,3 +744,140 @@ def render(field, camera: Camera | None = None, width: int = 480,
     out.info["march_steps_mean"] = float(res.steps.mean())
     out.info["hit_fraction"] = float(res.hit.mean())
     return out
+
+
+# ---- polygonisation ----------------------------------------------------------
+# Corner offsets of a cell, and the 12 edges as pairs of corner indices.
+_CORNER = np.array([(i, j, k) for i in (0, 1) for j in (0, 1) for k in (0, 1)],
+                   np.int64)
+_EDGE = np.array([(0, 1), (2, 3), (4, 5), (6, 7),
+                  (0, 2), (1, 3), (4, 6), (5, 7),
+                  (0, 4), (1, 5), (2, 6), (3, 7)], np.int64)
+
+
+def mesh(field, bounds=((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0)),
+         resolution=48, pad=0.0):
+    """Polygonise a signed distance field into a `three.Mesh`.
+
+    This is the bridge between the two halves of the toolkit. Raymarching an
+    SDF is how you *look* at one; this is how you hand it to the rasteriser,
+    the shadow pass, the collision code and everything else that speaks
+    triangles.
+
+    It matters most for organic form. Assembling a face out of separate
+    overlapping ellipsoids cannot work -- two independent meshes have no way
+    to blend, so every intersection is a visible seam, and a head built that
+    way reads as a pile of eggs. `smooth_union` blends in the field, before
+    there is any geometry to seam, and this turns the result into a mesh.
+
+    The method is **surface nets**: one vertex per cell that straddles the
+    surface, placed at the mean of the zero crossings on that cell's edges,
+    then a quad across every grid edge that changes sign. Marching cubes
+    would need a 256-case table to say the same thing; this needs none, is
+    watertight and manifold by construction, and vectorises -- the whole grid
+    is one call to `field`.
+
+    `resolution` is cells along the longest axis. Cost is O(n^3) samples, so
+    96 is already 912,673 evaluations: raise it only where you can see it.
+    """
+    lo = np.asarray(bounds[0], np.float64) - float(pad)
+    hi = np.asarray(bounds[1], np.float64) + float(pad)
+    span = hi - lo
+    if np.any(span <= 0):
+        raise ValueError("bounds must have positive extent on every axis")
+    n = max(int(resolution), 2)
+    step = float(span.max()) / n
+    dims = np.maximum(np.ceil(span / step).astype(int), 2)      # cells
+    gx, gy, gz = (dims + 1)                                     # samples
+
+    ax = [lo[i] + np.arange(d) * step for i, d in enumerate((gx, gy, gz))]
+    P = np.stack(np.meshgrid(*ax, indexing="ij"), -1)
+    V = np.asarray(field(P.reshape(-1, 3)), np.float64).reshape(gx, gy, gz)
+
+    # Corner values for every cell: (nx, ny, nz, 8)
+    c = np.stack([V[i:i + dims[0], j:j + dims[1], k:k + dims[2]]
+                  for i, j, k in _CORNER], axis=-1)
+    sign = c < 0.0
+    active = sign.any(axis=-1) & ~sign.all(axis=-1)
+    if not active.any():
+        return Mesh(np.zeros((0, 3), np.float32),
+                          np.zeros((0, 3), np.int32),
+                          normals=np.zeros((0, 3), np.float32))
+
+    a, b = _EDGE[:, 0], _EDGE[:, 1]
+    va, vb = c[..., a], c[..., b]                               # (...,12)
+    cross = (va < 0.0) != (vb < 0.0)
+    denom = np.where(np.abs(vb - va) < 1e-12, 1e-12, vb - va)
+    t = np.clip(-va / denom, 0.0, 1.0)[..., None]               # (...,12,1)
+    pa = _CORNER[a].astype(np.float64)
+    pb = _CORNER[b].astype(np.float64)
+    pts = pa + (pb - pa) * t                                    # cell-local
+    w = cross[..., None].astype(np.float64)
+    offs = (pts * w).sum(axis=-2) / np.maximum(w.sum(axis=-2), 1e-12)
+
+    idx = np.full(tuple(dims), -1, np.int64)
+    cells = np.argwhere(active)
+    idx[active] = np.arange(len(cells))
+    verts = lo + (cells + offs[active]) * step
+
+    # A quad per sign-changing grid edge, from the four cells around it.
+    # Winding follows the right-hand rule about the edge's own axis: the
+    # cell order below turns +Y into +Z about X, +Z into +X about Y, and +X
+    # into +Y about Z, so the normal points along +axis when the solid is on
+    # the low side, and is reversed when it is not.
+    nx, ny, nz = (int(d) for d in dims)
+    faces = []
+    rings = (
+        (0, (1, 2), ((0, -1, -1), (0, 0, -1), (0, 0, 0), (0, -1, 0))),
+        (1, (0, 2), ((-1, 0, -1), (-1, 0, 0), (0, 0, 0), (0, 0, -1))),
+        (2, (0, 1), ((-1, -1, 0), (0, -1, 0), (0, 0, 0), (-1, 0, 0))),
+    )
+    for axis, (u, v), ring in rings:
+        rng = [None, None, None]
+        rng[axis] = np.arange(dims[axis])
+        rng[u] = np.arange(1, dims[u])
+        rng[v] = np.arange(1, dims[v])
+        I, J, K = np.meshgrid(*rng, indexing="ij")
+        shift = [0, 0, 0]
+        shift[axis] = 1
+        v0 = V[I, J, K]
+        v1 = V[I + shift[0], J + shift[1], K + shift[2]]
+        sel = (v0 < 0.0) != (v1 < 0.0)
+        if not sel.any():
+            continue
+        i, j, k = I[sel], J[sel], K[sel]
+        q = np.stack([idx[i + di, j + dj, k + dk] for di, dj, dk in ring], 1)
+        keep = (q >= 0).all(axis=1)
+        q = q[keep]
+        if not len(q):
+            continue
+        # Solid on the low side -> normal along +axis -> keep the order.
+        low_solid = (v0[sel][keep] < 0.0)
+        q = np.where(low_solid[:, None], q, q[:, ::-1])
+        faces.append(np.stack([q[:, 0], q[:, 1], q[:, 2]], 1))
+        faces.append(np.stack([q[:, 0], q[:, 2], q[:, 3]], 1))
+
+    if not faces:
+        return Mesh(np.zeros((0, 3), np.float32),
+                          np.zeros((0, 3), np.int32),
+                          normals=np.zeros((0, 3), np.float32))
+    f = np.concatenate(faces).astype(np.int32)
+    m = Mesh(verts.astype(np.float32), f)
+    # Analytic normals from the field itself, which is better than anything
+    # recoverable from the triangles at this resolution.
+    m.normals = normalize(normal(field, verts, eps=step * 0.35)
+                          ).astype(np.float32)
+    return m
+
+
+def bounds_of(field, centre=(0.0, 0.0, 0.0), radius=2.0, samples=24):
+    """A conservative box around the surface, for when you did not track it."""
+    c = np.asarray(centre, np.float64)
+    g = np.linspace(-radius, radius, int(samples))
+    P = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3) + c
+    d = np.asarray(field(P), np.float64)
+    inside = P[d < 0.0]
+    if not len(inside):
+        return (c - radius, c + radius)
+    step = 2.0 * radius / max(int(samples) - 1, 1)
+    return (inside.min(axis=0) - step, inside.max(axis=0) + step)
