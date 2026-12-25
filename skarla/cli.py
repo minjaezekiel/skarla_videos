@@ -249,6 +249,26 @@ def cmd_avatar(args):
         print("wrote", args.out, "and", wav)
 
 
+def cmd_retime(args):
+    """Interpolate new frames between the ones you rendered."""
+    from .flow import retime, stability
+    from .ingest import decode
+    from .codec.gif import write_gif
+    from .codec.apng import write_apng
+    frames = decode(args.clip)["frames"]
+    if len(frames) < 2:
+        print("need at least two frames"); return 1
+    if args.stability:
+        for k, v in stability(frames).items():
+            print(f"  {k}: {v}")
+        return 0
+    out = retime(frames, args.factor)
+    (write_gif if args.out.lower().endswith(".gif") else write_apng)(
+        out, args.out, fps=args.fps)
+    print(f"wrote {args.out}: {len(frames)} -> {len(out)} frames at {args.fps}fps")
+    return 0
+
+
 def cmd_texture(args):
     """Grow one sample of a material into any amount of it."""
     from .texture import quilt, tileable, measure
@@ -495,6 +515,15 @@ def build_parser():
     av.add_argument("--no-voice", action="store_true", help="skip voice measurement")
     av.add_argument("--no-stabilise", action="store_true")
     av.set_defaults(fn=cmd_avatar, duration=None, ss=None, attr=None)
+
+    rt = sub.add_parser("retime", help="interpolate frames; or measure flicker")
+    rt.add_argument("clip", help="a video, gif or directory of frames")
+    rt.add_argument("-o", "--out", help="output .gif/.apng")
+    rt.add_argument("--factor", type=int, default=2)
+    rt.add_argument("--fps", type=float, default=24.0)
+    rt.add_argument("--stability", action="store_true",
+                    help="measure coherence instead of writing frames")
+    rt.set_defaults(fn=cmd_retime, attr=None, duration=None, ss=None)
 
     tx = sub.add_parser("texture", help="grow a material sample into any amount")
     tx.add_argument("sample", help="one image of the surface")

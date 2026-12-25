@@ -604,6 +604,46 @@ def pose_detect(path):
     return _txt({"frames": len(rows), "detail": out})
 
 
+@tool("frame_retime", "Raise a clip's frame rate by interpolating new frames "
+      "with optical flow. Render at 12fps and deliver 24 or 48. Worth it only "
+      "when a rendered frame costs more than roughly 0.25s at 320x200 (less "
+      "per frame at higher factors) -- for cheap 2D scenes, rendering every "
+      "frame is faster. Also does slow motion.",
+      S(path=STR, output=STR, factor=INT, fps=NUM))
+def frame_retime(path, output, factor=2, fps=None):
+    from .flow import retime
+    from .ingest import decode
+    from .codec.gif import write_gif
+    from .codec.apng import write_apng
+    frames = [f for f in decode(_path(path))["frames"]]
+    if len(frames) < 2:
+        return _txt({"error": "need at least two frames"})
+    out_frames = retime(frames, int(factor))
+    out = _path(output)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    rate = float(fps) if fps else 24.0
+    if out.lower().endswith(".gif"):
+        write_gif(out_frames, out, fps=rate)
+    else:
+        write_apng(out_frames, out, fps=rate)
+    return _txt({"written": out, "frames_in": len(frames),
+                 "frames_out": len(out_frames), "factor": int(factor)})
+
+
+@tool("motion_stability", "Measure how much of a clip's frame-to-frame change "
+      "is explained by motion rather than flicker. 'explained' near 1 means "
+      "the sequence moves coherently; a low value with high 'raw' means pixels "
+      "are changing in ways motion cannot account for, which is the "
+      "characteristic failure of generated video.", S(path=STR, stride=INT))
+def motion_stability(path, stride=1):
+    from .flow import stability
+    from .ingest import decode
+    frames = decode(_path(path))["frames"][::max(1, int(stride))]
+    if len(frames) < 2:
+        return _txt({"error": "need at least two frames"})
+    return _txt(stability(frames))
+
+
 @tool("texture_synth", "Grow one sample of a material into any amount of it: "
       "exemplar texture synthesis by image quilting. This is the part of a "
       "diffusion model that is cheaply engineerable -- give it a photograph "

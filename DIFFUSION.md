@@ -102,18 +102,25 @@ seed, and the material is yours rather than the prior's.** Reproducibility is
 the one that matters in production -- a texture you cannot regenerate cannot
 be used in a shot that must be re-rendered. See [TEXTURE.md](TEXTURE.md).
 
-### 2. Optical flow and frame interpolation — roadmap
+### 2. Optical flow and frame interpolation — **built**
 
-Dense Lucas–Kanade flow on a pyramid. Unlocks three things at once: render at
-12fps and interpolate to 24 or 48 (halving render cost); motion-compensated
-effects and retiming, which advertising uses constantly; and a *flicker
-metric*, which turns skarla's temporal determinism from a claim into a number.
+Pyramidal Lucas–Kanade in `skarla/flow.py`. Median recovered flow is exact to
+three decimals on known translations, including sub-pixel. Interpolation
+measured against the true in-between frame errs by 0.002–0.004 MAE, against
+0.023–0.046 for a cross-fade and 0.028–0.077 for holding a frame — and unlike
+both, its error does not grow with the motion.
 
-Architecture: `skarla/flow.py` — `flow(a, b)` returning a dense `(H,W,2)`
-field by pyramidal Lucas–Kanade; `warp_by_flow(img, uv, t)`; `interpolate(a, b,
-t)` doing forward-and-backward warping with an occlusion mask from flow
-divergence; `flicker(frames)` as the temporal-coherence figure. Pure NumPy,
-no new dependency.
+The cost claim needs stating honestly, because the first measurement
+contradicted it: flow runs at 0.6 Mpx/s, so an inserted frame costs 0.25s at
+×2 and 0.08s at ×8 for 320×200. **Retiming therefore saves nothing on cheap
+2D scenes** — a canvas frame renders in 0.007s, making interpolation ~30×
+slower than rendering. It pays only on the expensive tier, 3D with shadows,
+depth of field and post, where a frame costs seconds.
+
+It also supplies `stability()`, the flicker figure: the share of
+frame-to-frame change that motion explains. A deterministic render scores
+0.87–0.94; the same frames with per-frame noise score 0.22–0.50. See
+[FLOW.md](FLOW.md).
 
 ### 3. Keying and compositing — roadmap
 

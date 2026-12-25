@@ -253,6 +253,23 @@ audit of what a diffusion model offers, what of it is already here or strictly
 better here, and the one thing — a learned prior over natural images — that
 cannot be derived at any price.
 
+`flow.py` measures where every pixel went between two frames — pyramidal
+Lucas–Kanade, exact to three decimals on known translations — and spends it
+three ways: interpolating new frames (0.002 MAE against the true in-between
+frame, where a cross-fade manages 0.023), retiming and slow motion, and a
+**flicker figure** that reports what share of frame-to-frame change motion
+actually explains. A deterministic render scores 0.94; add per-frame noise and
+it falls to 0.22.
+
+```bash
+python3 -m skarla.cli retime shot.gif -o out/48fps.apng --factor 4 --fps 48
+python3 -m skarla.cli retime clip.mp4 --stability
+```
+
+Retiming is not a universal win and [FLOW.md](FLOW.md) says where the line is:
+an inserted frame costs 0.08–0.25s, so it pays on the 3D-with-post tier and
+loses badly on cheap 2D scenes.
+
 ## Seeing the binary
 
 ```bash
