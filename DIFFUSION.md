@@ -170,6 +170,71 @@ matched to the rest of the scene rather than dropped on top of it.
 Unrelated to diffusion, and still the biggest hole: every renderer here
 produces exactly one shot.
 
+## Render low and upscale, or render native? — measured
+
+A reasonable proposal for cheap high resolution: evaluate a procedural field at
+low resolution, then upscale with Lanczos, which reconstructs from an algebraic
+kernel rather than inventing anything. The instinct against it is that
+procedural functions are resolution-independent, so under-sampling throws away
+detail you could have had by evaluating at the target. **The measurement says
+the instinct is mostly wrong**, and it is worth knowing exactly when.
+
+Rendering at 1/4 linear resolution and upscaling 4x, MAE against the native
+evaluation of the same continuous function (float resample, so overshoot is
+not clipped):
+
+| content | MAE | halo | verdict |
+|---|---|---|---|
+| fBm, 4 octaves | 0.0073 | 0.002 | upscaling is fine |
+| fBm, 6 octaves | 0.0087 | 0.006 | upscaling is fine |
+| fBm, 9 octaves | 0.0091 | 0.006 | upscaling is fine |
+| sine at 120 cycles across | **0.0886** | 0.023 | **destroys the content** |
+| hard-edged shapes | 0.0026 | **0.277** | average fine, edges haloed |
+
+and it is **~20x cheaper** at both 1080p and 4K (4067ms native vs 207ms for
+low+upscale at 1920x1080; 16142ms vs 818ms at 3840x2160).
+
+The rule that falls out is Nyquist, not taste. Rendering at 320x180 for a
+1280x720 target can represent detail down to about 8px. Content finer than
+that is not *blurred* by the resampler — it was never sampled at all.
+
+- **Band-limited content — noise, soft gradients, smooth shading, atmospheric
+  fields — upscale it.** Near-lossless and twenty times cheaper. Most of a
+  frame's area is usually this.
+- **Content with detail above the low-res Nyquist limit — fine patterns, dense
+  texture, small text — render native.** The sine case loses an order of
+  magnitude more accuracy than the noise cases.
+- **Hard edges need care for a different reason.** Their MAE is excellent
+  (0.0026) because edges are a small share of pixels, but Lanczos overshoots by
+  **0.277** across them: a visible bright or dark halo. Averages hide this and
+  a halo metric catches it. Logos, titles, line art and geometry silhouettes —
+  exactly where this toolkit beats diffusion outright — should be rendered at
+  target resolution, or supersampled down (`Scene.ss`), never up.
+
+The practical architecture is therefore **layered**: cheap band-limited layers
+evaluated small and upscaled, composited under sharp layers rendered native.
+Not one resolution for the whole frame.
+
+### Noise is a look, not a subject
+
+The remaining limit of a purely procedural pipeline is not resolution and not
+cost. Perlin, fBm, turbulence and trigonometry give clouds, terrain, marble,
+water, plasma and abstract motion — a *texture and field* vocabulary. They do
+not give you an object. No stack of sine waves produces an astronaut, because
+noise has no notion of a part, a joint or a silhouette.
+
+The procedural primitive that *does* make objects is the **signed distance
+field**: a function returning how far any point is from a surface. SDFs are
+resolution-independent like noise, compose with exact boolean union,
+intersection and subtraction, give analytic normals by gradient, and — the part
+that matters here — yield exact distance to a surface, which is precisely what
+`constrain.py` already consumes for its conservative advancement. An SDF layer
+would make procedural *modelling* available on the same mathematical footing
+the rest of the toolkit stands on, and would plug into both the solver and the
+constraint system without adaptation.
+
+That is the recommended next structural piece, and it is not built.
+
 ## Summary
 
 Of the capabilities people reach for diffusion to obtain, most are either
