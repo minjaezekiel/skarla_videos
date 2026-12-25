@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Drive skarla with a local model through Ollama.
 
 Same tool registry as the MCP server, different transport: this talks to

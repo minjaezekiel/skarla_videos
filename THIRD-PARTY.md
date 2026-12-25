@@ -1,8 +1,15 @@
 # Third-party dependencies and licensing audit
 
-skarla is licensed under [Apache-2.0](LICENSE). This file records what it
-depends on and what each of those permits, audited from the packages installed
-on this machine rather than from memory.
+skarla is dual-licensed: [AGPL-3.0-or-later](LICENSE) for open-source use, or
+a commercial licence for closed-source embedding and hosted services — see
+[LICENSING.md](LICENSING.md). This file records what skarla depends on and what
+each of those permits, audited from the packages installed on this machine
+rather than from memory.
+
+All three dependencies are permissive and **compatible with the AGPL**.
+Apache-2.0 is one-way compatible with AGPLv3, which is the direction needed
+here: Apache code may be combined into an AGPL work, not the reverse. Nothing
+in the dependency set constrains either half of the dual licence.
 
 **Not legal advice.** The software-licence picture below is straightforward.
 The patent notes at the end are the part worth taking to a lawyer before a

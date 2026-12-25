@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Canvas: an antialiased 2D drawing surface in logical pixel coordinates.
 
 Everything is drawn into a supersampled Pillow image and downscaled on export,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Body pose from an image or a video, via Vision.
 //
 //   swift _pose.swift <image|video|dir> <out.jsonl> [stride]

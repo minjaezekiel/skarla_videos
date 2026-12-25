@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Turn a still photograph into motion: matte, depth, layers, parallax, water.
 
 A single image already contains most of a shot. What it lacks is the camera

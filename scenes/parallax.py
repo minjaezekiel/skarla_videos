@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Stylised landscape with depth -- the 'anime shot' case, done procedurally.
 
 Not a diffusion model: no texture synthesis, no hallucinated detail. What it is

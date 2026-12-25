@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the 3D, post, noise, audio, voice, ingest and agent-tool layers.
 Run: python3 tests/test_advanced.py"""
 import os, sys, json, tempfile, wave

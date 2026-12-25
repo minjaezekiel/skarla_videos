@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Read a video back in: decode it, measure it, and turn it into authoring parameters.
 
 This closes the loop. Everything else in skarla goes intent -> pixels. This goes

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for motion transfer.
 
 The central claim -- that angles transfer across bodies and positions do not --

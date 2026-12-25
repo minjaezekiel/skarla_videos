@@ -328,12 +328,15 @@ tests/         232 assertions, no test framework needed
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Commercial
-use is permitted, and the licence carries an explicit patent grant.
+Dual-licensed: **AGPL-3.0-or-later** for open-source use, or a **commercial
+licence** for embedding in closed-source applications (including Android and
+iOS apps) and for running modified versions as a hosted service. See
+[LICENSE](LICENSE), [NOTICE](NOTICE) and [LICENSING.md](LICENSING.md).
 
-Dependencies are few and permissive: NumPy (BSD-3-Clause) and Pillow (MIT-CMU)
-are required, OpenCV (Apache-2.0) is optional and every import of it is guarded
-with a pure-NumPy fallback. ffmpeg, Swift and `say` are invoked as separate
-processes and are never bundled. [THIRD-PARTY.md](THIRD-PARTY.md) records the
-full audit, including the codec-patent notes that apply to distributing encoded
-video rather than to this source.
+Dependencies are few, permissive and all AGPL-compatible: NumPy (BSD-3-Clause)
+and Pillow (MIT-CMU) are required, OpenCV (Apache-2.0) is optional and every
+import of it is guarded with a pure-NumPy fallback. ffmpeg, Swift and `say` are
+invoked as separate processes and are never bundled.
+[THIRD-PARTY.md](THIRD-PARTY.md) records the full audit, including the
+codec-patent notes that apply to distributing encoded video rather than to this
+source.

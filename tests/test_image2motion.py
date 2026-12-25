@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the still-image-to-motion layer.
 Run: python3 tests/test_image2motion.py"""
 import os, sys, tempfile

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Consented avatar: your own recording in, your own frames out, re-timed.
 
 You record yourself speaking for a minute. The tool measures that take -- your

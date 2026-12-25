@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Rig preflight: will this photograph rig, before you commit to the shoot.
 
 Rigging a figure fails in a small number of predictable ways, and every one of

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Color parsing -> (r,g,b,a) tuples in 0..255."""
 from PIL import ImageColor
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Voice and narration, authored and verified the same way the picture is.
 
 Two tiers, mirroring the renderer:

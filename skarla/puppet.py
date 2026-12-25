@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Rig a flat image as an articulated puppet and give it motion.
 
 A still of a figure is not a picture of a person, it is a picture of a person

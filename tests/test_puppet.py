@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the 2D skeletal puppet.
 
 Geometry is checked against hand-computed answers (a 3-4-5 triangle has a

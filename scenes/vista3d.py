@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Shaded 3D with procedural texture and a cinematic post chain.
 
 Built to answer a measurement, not a mood: against studio CGI a flat vector

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Smallest useful scene. Run:  python -m skarla preview scenes/hello.py"""
 from skarla import Scene, keys, osc
 

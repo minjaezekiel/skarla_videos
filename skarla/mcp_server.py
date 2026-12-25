@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """MCP server: exposes skarla's tools to any MCP client over stdio.
 
 Pure stdlib JSON-RPC 2.0 -- no SDK dependency, so the install stays pillow+numpy.

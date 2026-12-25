@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Cheap, numeric computer vision over rendered frames.
 
 The expensive way to check an animation is to look at it. The cheap way is to

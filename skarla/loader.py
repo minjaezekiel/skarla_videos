@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Load a Scene out of a .py file, fresh each time (so hot reload works)."""
 from __future__ import annotations
 import importlib.util, os, sys

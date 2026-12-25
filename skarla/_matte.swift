@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Subject matting and face landmarks via the Vision framework.
 //
 // The focus/layout depth heuristic cannot separate a person from a background:

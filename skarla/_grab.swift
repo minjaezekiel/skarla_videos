@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Frame extractor for skarla on macOS: AVFoundation, no ffmpeg required.
 // usage: swift _grab.swift <video> <outdir> <t0,t1,t2,...>
 import AVFoundation

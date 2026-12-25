@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Encode preflight: what will the codec do to this, before you encode it.
 
 The expensive loop in video work is render -> encode -> look -> discover the
