@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 1233 assertions, 17 suites
+python3 tests/run_all.py                 # 1331 assertions, 18 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -359,6 +359,29 @@ The mean settles after about eight references, not a million, because what is
 being learned is a few dozen numbers rather than how to draw. See
 [CRITIC.md](CRITIC.md), [REALISM.md](REALISM.md) and [LIBRARY.md](LIBRARY.md).
 
+## Faults that are not in any frame
+
+Everything above makes *a shot*. `timeline.py` makes the film: shots in order,
+transitions, numbered tracks, narration across the top and music underneath
+that gets out of the way when anyone speaks.
+
+It needs its own fault-finder, because an edit has a class of faults the
+critic can never see. If there is a half-second gap between two shots, every
+frame either side of it is perfect and the frames inside it are a perfectly
+rendered background. Nothing is wrong with any frame. What is wrong is the
+edit. So `probe()` reads the edit rather than the pixels, costs nothing, and
+runs before anything is rendered:
+
+```
+gap of 0.75s on track 0 between 'wide' and 'closer'
+'detail' wants 3.40s of a source that is only 2.50s long; it will hold on its last frame
+```
+
+It also gets the arithmetic right that everyone gets wrong once: a 3-second
+shot, a 4-second shot and a 0.8-second dissolve run **6.2 seconds, not 7.0**,
+because a transition overlaps the shot it is leaving rather than being added
+after it. See [TIMELINE.md](TIMELINE.md).
+
 ## Seeing the binary
 
 ```bash
@@ -436,6 +459,7 @@ skarla/
   critic.py    sixteen measurements that say what is wrong, and where
   realism.py   the statistics that separate camera from CG, and the grade
   library.py   learn a style from references you chose, no training
+  timeline.py  many shots into a cut: transitions, tracks, ducked sound
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
   ingest.py    decode, style profiles, scaffolding, matching, autotune
@@ -444,7 +468,7 @@ skarla/
   mcp_server.py / ollama_agent.py     transports
   codec/       apng.py  gif.py  ffmpeg.py
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         1233 assertions, no test framework needed
+tests/         1331 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 

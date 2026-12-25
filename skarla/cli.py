@@ -336,6 +336,38 @@ def cmd_physics(args):
     return 1
 
 
+def cmd_edit(args):
+    """Build a multi-shot edit from a spec file: check it, then render it."""
+    from .tools import _build_timeline
+    try:
+        with open(args.spec) as fh:
+            spec = json.load(fh)
+    except (OSError, ValueError) as e:
+        print(f"cannot read {args.spec}: {e}")
+        return 1
+    try:
+        tl = _build_timeline(spec)
+    except (ValueError, KeyError, OSError) as e:
+        print(f"the spec is wrong: {e}")
+        return 1
+    print(tl.edl())
+    p = tl.probe()
+    if p["issues"]:
+        print()
+        for issue in p["issues"]:
+            print(f"  ! {issue}")
+    if args.check:
+        print(f"\n{'ok' if p['ok'] else str(len(p['issues'])) + ' issue(s)'}")
+        return 0 if p["ok"] else 1
+    if not p["ok"] and not args.force:
+        print("\nnot rendering; fix the issues or pass --force")
+        return 1
+    res = tl.write(args.output, fps=args.fps)
+    print(f"\nwrote {res['file']} ({res['frames']} frames)"
+          + (f" and {res['audio']}" if "audio" in res else ""))
+    return 0
+
+
 def cmd_critic(args):
     """Report every measurable fault in a shot, worst first."""
     from . import critic
@@ -655,6 +687,15 @@ def build_parser():
     ph.add_argument("--per-frame-only", action="store_true",
                     help="skip the swept check, to show what it would miss")
     ph.set_defaults(fn=cmd_physics, attr=None, duration=None, fps=None, ss=None)
+
+    ed = sub.add_parser("edit", help="sequence shots into a cut, with sound")
+    ed.add_argument("spec", help="a JSON spec: {width,height,fps,shots,sounds}")
+    ed.add_argument("-o", "--output", default="out/edit.gif")
+    ed.add_argument("--check", action="store_true",
+                    help="only check the edit; render nothing (exits 1 if faulty)")
+    ed.add_argument("--force", action="store_true",
+                    help="render even though the edit has faults")
+    ed.set_defaults(fn=cmd_edit, attr=None, duration=None, fps=None, ss=None)
 
     cr = sub.add_parser("critic", help="find what is wrong with a shot, in numbers")
     cr.add_argument("target", help="a scene .py, a video, or a directory of frames")

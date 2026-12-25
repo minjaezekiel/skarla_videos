@@ -1069,6 +1069,104 @@ def t_reference_compare(scene=None, clip=None, library="references", tag=None,
                          "tolerance=library.tolerance(tag) to make_photographic"})
 
 
+# -- the edit ------------------------------------------------------------
+_SHOT_SPEC = ("Each shot: {scene|clip|image, duration, name, transition, over, "
+              "offset, speed, opacity, track, at}. `scene` is a .py scene "
+              "file, `clip` a video, `image` a still. A transition of "
+              "dissolve/fade/wipe/slide with `over` seconds OVERLAPS the "
+              "outgoing shot, so it shortens the running time.")
+_SOUND_SPEC = ("Each sound: {file, at, gain, fade_in, fade_out, track, duck, "
+               "name}. `gain` is decibels. Track 0 is the lead (the voice); "
+               "`duck: true` on any other track pulls it under the lead.")
+
+
+def _build_timeline(spec):
+    """A Timeline from a plain JSON-shaped spec, as an agent would send it."""
+    from . import timeline as tl_mod
+    if isinstance(spec, str):
+        spec = json.loads(spec)
+    tl = tl_mod.Timeline(width=int(spec.get("width", 960)),
+                         height=int(spec.get("height", 540)),
+                         fps=float(spec.get("fps", 24)),
+                         bg=spec.get("bg", (0, 0, 0)))
+    for i, sh in enumerate(spec.get("shots") or []):
+        if sh.get("scene"):
+            src = _scene(sh["scene"], sh.get("attr"))
+        elif sh.get("clip"):
+            from .ingest import decode
+            src = decode(_path(sh["clip"]))["frames"]
+        elif sh.get("image"):
+            import numpy as np
+            from PIL import Image
+            src = np.asarray(Image.open(_path(sh["image"])).convert("RGB"),
+                             np.float64) / 255.0
+        else:
+            raise ValueError(f"shot {i} has no scene, clip or image")
+        tl.add(src, sh.get("duration"), at=sh.get("at"),
+               track=int(sh.get("track", 0)),
+               offset=float(sh.get("offset", 0.0)),
+               speed=float(sh.get("speed", 1.0)),
+               opacity=float(sh.get("opacity", 1.0)),
+               transition=sh.get("transition", "cut"),
+               over=float(sh.get("over", 0.0)),
+               name=sh.get("name", "") or f"shot{i + 1}")
+    for j, sd in enumerate(spec.get("sounds") or []):
+        from .voiceprint import load_wav
+        tl.sound(load_wav(_path(sd["file"])), at=float(sd.get("at", 0.0)),
+                 gain=float(sd.get("gain", 0.0)),
+                 fade_in=float(sd.get("fade_in", 0.0)),
+                 fade_out=float(sd.get("fade_out", 0.0)),
+                 track=int(sd.get("track", 0)), duck=sd.get("duck", False),
+                 name=sd.get("name", "") or f"sound{j + 1}")
+    for m in spec.get("markers") or []:
+        tl.mark(float(m["t"]) if isinstance(m, dict) else float(m),
+                m.get("label", "") if isinstance(m, dict) else "")
+    return tl
+
+
+@tool("check_edit", "Check a multi-shot edit BEFORE rendering it, for free. "
+      "Finds the faults no frame-by-frame review can ever see, because every "
+      "individual frame of them is perfect: gaps between shots, overlaps with "
+      "no transition, shots that outrun their source and will freeze, "
+      "transitions longer than their shot, and sound running past the "
+      "picture. Returns the edit as a one-glance EDL. Always run this before "
+      "render_edit. " + _SHOT_SPEC + " " + _SOUND_SPEC,
+      S(spec={"type": "object"}))
+def t_check_edit(spec=None):
+    if not spec:
+        return _txt("give a spec: {width, height, fps, shots: [...], "
+                    "sounds: [...]}")
+    try:
+        tl = _build_timeline(spec)
+    except (ValueError, KeyError, OSError) as e:
+        return _txt({"ok": False, "issues": [f"the spec itself is wrong: {e}"]})
+    p = tl.probe()
+    return _txt({**p, "edl": tl.edl(),
+                 "next": "render_edit with the same spec" if p["ok"]
+                         else "fix the issues above, then check again"})
+
+
+@tool("render_edit", "Render a multi-shot edit to a file, with its mix "
+      "written beside it. Shots play in order; a transition overlaps the "
+      "shot it leaves. Sound on track 0 is the lead, and tracks marked duck "
+      "pull themselves under it. Run check_edit first. " + _SHOT_SPEC + " "
+      + _SOUND_SPEC,
+      S(spec={"type": "object"}, output=STR, fps=NUM, force=BOOL))
+def t_render_edit(spec=None, output="out/edit.gif", fps=None, force=False):
+    if not spec:
+        return _txt("give a spec: {width, height, fps, shots: [...], "
+                    "sounds: [...]}")
+    tl = _build_timeline(spec)
+    p = tl.probe()
+    if not p["ok"] and not force:
+        return _txt({"rendered": False, "issues": p["issues"], "edl": tl.edl(),
+                     "next": "fix these, or pass force=true to render anyway"})
+    res = tl.write(_path(output), fps=fps)
+    return _txt({"rendered": True, **res, "duration": p["duration"],
+                 "edl": tl.edl(),
+                 "warnings": p["issues"] if not p["ok"] else []})
+
+
 def schemas() -> list[dict]:
     """Tool list in MCP shape."""
     return [{"name": t.name, "description": t.description, "inputSchema": t.schema}

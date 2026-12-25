@@ -72,6 +72,7 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Automatic fault-finding** | `critic.py` | 16 checks: colour, lighting, walk cycles, lip sync, hiss, physics — each names the frame and the fix |
 | **Photographic statistics** | `realism.py` | what separates camera from CG, measured, and a grade fitted to close it |
 | **Style from references** | `library.py` | learn a look from a dozen local files as a distribution; no training, nothing uploaded |
+| **The edit itself** | `timeline.py` | shots in order with transitions, tracks and ducked sound, plus a check for the faults no single frame contains |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
 | Audio synthesis | `audio.py` | oscillators, ADSR, filters, delay, reverb, limiter |
 | **Own RIFF/WAV writer** | `audio.py` | 16/24/32-bit, hand-built header |
@@ -161,10 +162,11 @@ The round trip that makes this an editor and not only a generator:
                         inspect_binary  (see the bytes you just wrote)
 ```
 
-Every step exists today except the multi-shot timeline (#5 above). What makes it
-different from a conventional NLE is that the project file *is* code, so an AI
-can edit any part of it precisely, and every change is verifiable by measurement
-rather than by rendering and squinting.
+Every step of this exists today, the multi-shot timeline (#5 above) included.
+What makes it different from a conventional NLE is that the project file *is*
+code, so an AI can edit any part of it precisely, and every change is verifiable
+by measurement rather than by rendering and squinting -- including the edit
+itself, which `timeline.probe()` checks before a single frame is rendered.
 
 **Honest boundary on "edit the binary":** you can inspect and verify real file
 structure (`inspect_binary`, `verify_binary`), and edit container-level data.
