@@ -902,6 +902,111 @@ def t_fit_scene(scene, target, space=None, budget=400, method="pattern",
                  "parts": per})
 
 
+@tool("review_shot", "Find what is wrong with a rendered shot, in numbers: "
+      "wrong colours, inconsistent lighting, torn surfaces, flicker, foot "
+      "skate, walk cycles that are hops, pops, physics violations, hiss, "
+      "monotone narration, music that fights the picture, and lip sync that "
+      "is late or absent. Returns findings worst-first, each with the frame, "
+      "what was measured, and what to do. Far cheaper than looking, and it "
+      "says WHICH frame.",
+      S(scene=STR, clip=STR, audio=STR, music=STR,
+        expect={"type": "object"}, objects={"type": "object"},
+        samples=INT, fps=NUM))
+def t_review_shot(scene=None, clip=None, audio=None, music=None, expect=None,
+                  objects=None, samples=16, fps=24.0):
+    from . import critic
+    frames = None
+    if scene:
+        sc = _scene(scene)
+        n = min(int(samples), sc.frame_count)
+        idx = [round(i * (sc.frame_count - 1) / max(n - 1, 1)) for i in range(n)]
+        frames = [sc.render_frame(i) for i in idx]
+        fps = float(sc.fps)
+    elif clip:
+        from .ingest import decode
+        frames = decode(_path(clip))["frames"]
+    snd = mus = None
+    if audio:
+        from .voiceprint import load_wav
+        snd = load_wav(_path(audio))
+    if music:
+        from .voiceprint import load_wav
+        mus = load_wav(_path(music))
+    fs = critic.review(frames=frames, audio=snd, music=mus, fps=fps,
+                       expect=expect, objects=objects)
+    return _txt({"clean": not fs,
+                 "summary": critic.format_review(fs).split("\n\n")[0],
+                 "findings": [{"severity": f.severity, "area": f.area,
+                               "key": f.key, "frame": f.frame,
+                               "measured": f.measured, "expected": f.expected,
+                               "fix": f.fix} for f in fs]})
+
+
+@tool("filmstrip", "See a whole shot as ONE image: every frame on a labelled "
+      "contact sheet, each with its realism score and the measurement that is "
+      "furthest off. One vision call instead of forty, with the numbers "
+      "already taken.",
+      S(scene=STR, clip=STR, cols=INT, samples=INT, scale=NUM,
+        reference=STR), returns_image=True)
+def t_filmstrip(scene=None, clip=None, cols=4, samples=12, scale=0.5,
+                reference=None):
+    from . import realism
+    if scene:
+        sc = _scene(scene)
+        n = min(int(samples), sc.frame_count)
+        frames = [sc.render_frame(round(i * (sc.frame_count - 1) / max(n - 1, 1)))
+                  for i in range(n)]
+    elif clip:
+        from .ingest import decode
+        frames = decode(_path(clip))["frames"][:int(samples)]
+    else:
+        return _txt("give either scene or clip")
+    ref = _path(reference) if reference else None
+    return _img(realism.filmstrip(frames, cols=int(cols), scale=float(scale),
+                                  reference=ref))
+
+
+@tool("make_photographic", "Measure how camera-like a frame is and fit the "
+      "post chain -- exposure, tone curve, grade, grain, vignette, "
+      "aberration, softness -- to close the gap. Pure arithmetic on pixels "
+      "that are already there; no model, no invented detail. Returns the "
+      "parameters it chose so they can be read and edited.",
+      S(scene=STR, image=STR, reference=STR, budget=INT, fidelity=NUM,
+        output=STR))
+def t_make_photographic(scene=None, image=None, reference=None, budget=240,
+                        fidelity=1.4, output=None):
+    import numpy as np
+    from . import realism
+    if scene:
+        frame = _scene(scene).render_frame(0)
+    elif image:
+        frame = _path(image)
+    else:
+        return _txt("give either scene or image")
+    before = realism.measure(frame)
+    fit = realism.match(frame, reference=_path(reference) if reference else None,
+                        budget=int(budget), fidelity=float(fidelity))
+    out = realism.apply(frame, fit.params)
+    after = realism.measure(out)
+    saved = None
+    if output:
+        from PIL import Image
+        p = _path(output)
+        os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+        Image.fromarray((out * 255 + 0.5).astype("uint8")).save(p)
+        saved = output
+    moved = {k: [round(before[k], 4), round(after[k], 4)]
+             for k in realism.CAMERA if abs(before[k] - after[k]) > 1e-4}
+    return _txt({"realism_before": round(fit.score_before, 4),
+                 "realism_after": round(fit.score_after, 4),
+                 "params": {k: round(v, 4) for k, v in fit.params.items()},
+                 "statistics_moved": moved,
+                 "target": {k: round(v, 4) for k, v in realism.CAMERA.items()},
+                 "file": saved,
+                 "note": "statistics only -- this cannot fix wrong geometry or "
+                         "implausible lighting. Run review_shot for that."})
+
+
 def schemas() -> list[dict]:
     """Tool list in MCP shape."""
     return [{"name": t.name, "description": t.description, "inputSchema": t.schema}

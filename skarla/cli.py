@@ -336,6 +336,37 @@ def cmd_physics(args):
     return 1
 
 
+def cmd_critic(args):
+    """Report every measurable fault in a shot, worst first."""
+    from . import critic
+    expect = {}
+    for item in args.expect:
+        try:
+            name, col = item.split("=", 1)
+            expect[name] = col
+        except ValueError:
+            print(f"bad --expect {item!r}; want NAME=#RRGGBB"); return 1
+    fps = 24.0
+    if args.target.endswith(".py"):
+        from .loader import load_scene
+        sc = load_scene(args.target)
+        n = min(args.samples, sc.frame_count)
+        frames = [sc.render_frame(round(i * (sc.frame_count - 1) / max(n - 1, 1)))
+                  for i in range(n)]
+        fps = float(sc.fps)
+    else:
+        from .ingest import decode
+        frames = decode(args.target)["frames"]
+    snd = mus = None
+    if args.audio:
+        from .voiceprint import load_wav; snd = load_wav(args.audio)
+    if args.music:
+        from .voiceprint import load_wav; mus = load_wav(args.music)
+    fs = critic.review(frames=frames, audio=snd, music=mus, fps=fps, expect=expect)
+    print(critic.format_review(fs))
+    return 1 if any(f.severity == "error" for f in fs) else 0
+
+
 def cmd_texture(args):
     """Grow one sample of a material into any amount of it."""
     from .texture import quilt, tileable, measure
@@ -624,6 +655,15 @@ def build_parser():
     ph.add_argument("--per-frame-only", action="store_true",
                     help="skip the swept check, to show what it would miss")
     ph.set_defaults(fn=cmd_physics, attr=None, duration=None, fps=None, ss=None)
+
+    cr = sub.add_parser("critic", help="find what is wrong with a shot, in numbers")
+    cr.add_argument("target", help="a scene .py, a video, or a directory of frames")
+    cr.add_argument("--audio", help="narration .wav to examine alongside")
+    cr.add_argument("--music", help="music bed .wav to check against the picture")
+    cr.add_argument("--expect", action="append", default=[], metavar="NAME=#RRGGBB",
+                    help="a thing and the colour it should be; repeat per thing")
+    cr.add_argument("--samples", type=int, default=16)
+    cr.set_defaults(fn=cmd_critic, attr=None, duration=None, fps=None, ss=None)
 
     rc = sub.add_parser("rigcheck",
                         help="will this photo rig? check before you shoot")
