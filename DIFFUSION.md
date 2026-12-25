@@ -165,10 +165,17 @@ Architecture: `skarla/bridge.py` — `import_still(path, role=...)` returning an
 asset with its measured palette, grain and SI, so a generated plate can be
 matched to the rest of the scene rather than dropped on top of it.
 
-### 7. Timeline / sequencer — roadmap, and the largest gap overall
+### 7. Timeline / sequencer — **built**
 
-Unrelated to diffusion, and still the biggest hole: every renderer here
-produces exactly one shot.
+Unrelated to diffusion, and for a long time the biggest hole: every renderer
+here produced exactly one shot. `skarla/timeline.py` now sequences them —
+shots on numbered tracks, dissolve/fade/wipe/slide transitions that overlap
+the outgoing shot, narration on a lead track and music that ducks under it.
+
+Its `probe()` is the part worth borrowing: an edit has faults no
+frame-by-frame review can reach, because every frame of a botched edit is
+individually perfect. A gap between two shots is not a bad pixel, it is a
+missing second. See [TIMELINE.md](TIMELINE.md).
 
 ## Render low and upscale, or render native? — measured
 

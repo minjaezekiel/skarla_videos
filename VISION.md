@@ -110,18 +110,19 @@ backend-agnostic. That layer is the genuinely novel part.
 Items 1, 2, 6 and 12 of the original list are **done** and moved above: shadow
 mapping (PCF + normal-offset bias), sky and atmosphere, motion blur (shutter
 integral over `Scene.render_time`), and 2D character rigging (`puppet.py`).
+The timeline, long the single biggest gap, is **done** as well — see
+[TIMELINE.md](TIMELINE.md).
 
 | # | feature | why | difficulty |
 |---|---|---|---|
-| 1 | **Timeline / NLE layer** | everything renders exactly one shot; no cuts, no sequence, no audio sync across shots. This is the single biggest gap for ads and anime | medium |
-| 2 | **Effects graph ("after effects")** | composited node chain: glow, distort, keying, track-to-layer | medium |
-| 3 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
-| 4 | **Rust render core** | 0.16–0.30 s/frame today, so a 30s clip is minutes; frames are pure functions so they parallelise perfectly | hard but mechanical |
-| 5 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
-| 6 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
-| 7 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
-| 8 | **SVG / Lottie import** | designer output becomes a scene | medium |
-| 9 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
+| 1 | **Effects graph ("after effects")** | composited node chain: glow, distort, keying, track-to-layer | medium |
+| 2 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
+| 3 | **Rust render core** | 0.16–0.30 s/frame today, so a 30s clip is minutes; frames are pure functions so they parallelise perfectly | hard but mechanical |
+| 4 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
+| 5 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
+| 6 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
+| 7 | **SVG / Lottie import** | designer output becomes a scene | medium |
+| 8 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
 
 ### Known limits of what *is* built
 
