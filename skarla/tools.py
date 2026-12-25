@@ -604,6 +604,47 @@ def pose_detect(path):
     return _txt({"frames": len(rows), "detail": out})
 
 
+@tool("texture_synth", "Grow one sample of a material into any amount of it: "
+      "exemplar texture synthesis by image quilting. This is the part of a "
+      "diffusion model that is cheaply engineerable -- give it a photograph "
+      "of a surface and it produces seamless, non-repeating texture of that "
+      "surface at any size, deterministically. Use for backgrounds, "
+      "materials, skies, ground, fabric.",
+      S(sample=STR, output=STR, width=INT, height=INT, patch=INT, seed=INT,
+        tileable=BOOL))
+def texture_synth(sample, output, width=512, height=512, patch=48, seed=0,
+                  tileable=False):
+    from .texture import quilt, tileable as _tileable, measure
+    src = _path(sample)
+    try:
+        if tileable:
+            img = _tileable(src, size=int(max(width, height)), patch=int(patch),
+                            seed=int(seed))
+        else:
+            img = quilt(src, int(width), int(height), patch=int(patch),
+                        seed=int(seed))
+    except ValueError as e:
+        return _txt({"error": str(e)})
+    out = _path(output)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    img.save(out)
+    a, b = measure(src), measure(img)
+    return _txt({"written": out, "size": list(img.size),
+                 "sample": dict(a), "result": dict(b),
+                 "note": "compare detail and contrast: large drift means the "
+                         "patch size does not suit this material. repeat near "
+                         "1.0 means it collapsed into tiling"})
+
+
+@tool("texture_measure", "Measure a texture: mean, contrast, high-frequency "
+      "detail, and how repetitive it is. Repetition is measured by "
+      "autocorrelation, so a value near 1.0 means the image is periodic -- "
+      "the characteristic failure of synthesis.", S(path=STR))
+def texture_measure(path):
+    from .texture import measure
+    return _txt(dict(measure(_path(path))))
+
+
 @tool("rig_preflight", "Say whether a photograph will rig as a puppet before "
       "you commit to a shoot, and what to change if it will not. Ten measured "
       "checks -- joint detection, cropping, foreshortening, limb separation, "

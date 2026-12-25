@@ -249,6 +249,22 @@ def cmd_avatar(args):
         print("wrote", args.out, "and", wav)
 
 
+def cmd_texture(args):
+    """Grow one sample of a material into any amount of it."""
+    from .texture import quilt, tileable, measure
+    if args.tileable:
+        img = tileable(args.sample, size=max(args.width, args.height),
+                       patch=args.patch, seed=args.seed)
+    else:
+        img = quilt(args.sample, args.width, args.height, patch=args.patch,
+                    seed=args.seed)
+    img.save(args.out)
+    print(f"wrote {args.out}  {img.size[0]}x{img.size[1]}")
+    print(f"  sample {measure(args.sample)}")
+    print(f"  result {measure(img)}")
+    return 0
+
+
 def cmd_rigcheck(args):
     """Say whether a photograph will rig, before the shoot rather than after."""
     from .rig_qc import preflight, format_preflight, rank
@@ -479,6 +495,18 @@ def build_parser():
     av.add_argument("--no-voice", action="store_true", help="skip voice measurement")
     av.add_argument("--no-stabilise", action="store_true")
     av.set_defaults(fn=cmd_avatar, duration=None, ss=None, attr=None)
+
+    tx = sub.add_parser("texture", help="grow a material sample into any amount")
+    tx.add_argument("sample", help="one image of the surface")
+    tx.add_argument("-o", "--out", required=True)
+    tx.add_argument("--width", type=int, default=512)
+    tx.add_argument("--height", type=int, default=512)
+    tx.add_argument("--patch", type=int, default=48,
+                    help="bigger than the largest feature to keep intact")
+    tx.add_argument("--seed", type=int, default=0)
+    tx.add_argument("--tileable", action="store_true",
+                    help="make it tile seamlessly with itself")
+    tx.set_defaults(fn=cmd_texture, attr=None, duration=None, fps=None, ss=None)
 
     rc = sub.add_parser("rigcheck",
                         help="will this photo rig? check before you shoot")

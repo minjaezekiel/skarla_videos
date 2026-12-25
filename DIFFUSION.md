@@ -1,0 +1,173 @@
+# What diffusion has, and what of it can be engineered
+
+An honest audit of the gap, written because "skip diffusion" is only a thesis
+worth holding if you know exactly where it stops being true.
+
+## The one thing that is not engineerable
+
+A diffusion model is **a learned prior over natural images**. Its weights
+encode what the visual world looks like: how skin scatters light, how rust
+creeps along a weld, how foliage clumps. That is *data*, not algorithm. No
+amount of clever mathematics derives it, because it is not derivable — it was
+measured, from hundreds of millions of photographs.
+
+So the boundary is sharp, and it is not about cost:
+
+> **You cannot synthesise content you cannot specify.**
+> Diffusion answers "what does a plausible X look like?". skarla answers
+> "what does *this exact specification* look like?".
+
+Four capabilities follow from that prior and are **not** cheaply reproducible:
+
+| capability | why it resists engineering |
+|---|---|
+| **Open-domain novelty** | "a photoreal picture of a thing that never existed" requires knowing what real things look like |
+| **Semantic inpainting** | inventing a plausible *face* behind an occluder, not merely plausible *pixels* |
+| **Detail hallucination** | true super-resolution invents detail that was never sampled; honest upscaling cannot |
+| **Material realism without reference** | photoreal skin, hair, fabric from a word rather than from a sample |
+
+Claiming otherwise would be dishonest, and the rest of this document is only
+useful because this section is here.
+
+## The inverse weakness, which is the real opportunity
+
+Diffusion is bad at precisely what this architecture gets for free:
+
+| diffusion struggles with | skarla cost |
+|---|---|
+| exact text and typography | free — glyphs are rendered, not guessed |
+| temporal coherence (flicker) | free — a frame is a pure function of `t`, so there is nothing to flicker |
+| exact control (this colour, this position, this duration) | free — it is a parameter |
+| reproducibility | free — deterministic by construction |
+| editing one element without redrawing everything | free — it is code |
+| knowing whether the output is right | free — measurement, not squinting |
+| cost per frame | ~1e-4 of a diffusion inference |
+
+**This asymmetry is the product.** The two systems fail in opposite
+directions, which is why the correct architecture is not "replace diffusion"
+but "pay for diffusion once, animate deterministically."
+
+## The hybrid that makes the economics work
+
+One diffusion inference buys a *still*. A still is an asset: a plate, a
+texture, a material sample, a background. skarla then animates it across 1440
+frames for free.
+
+```
+   one diffusion still  ──▶  ingest as layer / texture / material
+                                        │
+                        image2motion, puppet, texture synthesis
+                                        │
+                              1440 deterministic frames
+```
+
+Pay for **1** inference instead of **1440**. The learned prior is used where it
+is irreplaceable — inventing plausible appearance once — and nowhere else. This
+is the single highest-leverage idea in this document, and it requires the
+features listed below rather than any new model.
+
+## What diffusion does that *is* cheaply engineerable
+
+| diffusion capability | engineered equivalent | status |
+|---|---|---|
+| text → image semantics | **the LLM is the semantic engine.** MCP and Ollama already put a model in the loop; it supplies meaning, skarla supplies pixels. No CLIP text encoder needed | present; wants an asset library |
+| pose / depth / edge conditioning (ControlNet) | we *begin* from pose and depth. There is nothing to condition — a z-buffer is exact and `puppet` starts from a skeleton | present, and strictly better |
+| img2img variation | a parametric scene with a seed | present |
+| structural inpainting | pull-push pyramid (`fill_holes`) | present |
+| style transfer, statistical | palette, grade, grain, SI/TI matching (`ingest` → `compare` → `autotune`) | present |
+| **texture and material synthesis** | procedural noise, and **exemplar synthesis by image quilting** | `noise.py` present; quilting **now built**, see [TEXTURE.md](TEXTURE.md) |
+| style transfer, structural | exemplar texture transfer | partial, via quilting |
+| upscaling | Lanczos and edge-directed interpolation | partial |
+| temporal consistency modules | determinism | present by construction |
+
+## Features that were missing and are essential
+
+Audited against the stated use cases — content creation, anime, advertising.
+
+### 1. Exemplar texture synthesis — **built**
+
+Efros & Freeman image quilting: take one sample of a material and synthesise
+any quantity of it, non-repeating, by laying overlapping patches and cutting
+between them along the minimum-error seam. This directly replaces the "give me
+more of this surface" use of a diffusion model.
+
+Measured, not estimated: 1024x1024 in **5.0s on this CPU**, with mean drifting
+0.5% from the sample, contrast 1.3% and high-frequency detail 5.1%, and an
+autocorrelation repetition score of 0.07 where a literal tiling scores 1.00.
+
+On wall clock that is comparable to one diffusion inference on a GPU, so the
+honest statement of the advantage is not "cheaper per second" but: **no GPU,
+no multi-gigabyte weights to download, byte-identical output for a given
+seed, and the material is yours rather than the prior's.** Reproducibility is
+the one that matters in production -- a texture you cannot regenerate cannot
+be used in a shot that must be re-rendered. See [TEXTURE.md](TEXTURE.md).
+
+### 2. Optical flow and frame interpolation — roadmap
+
+Dense Lucas–Kanade flow on a pyramid. Unlocks three things at once: render at
+12fps and interpolate to 24 or 48 (halving render cost); motion-compensated
+effects and retiming, which advertising uses constantly; and a *flicker
+metric*, which turns skarla's temporal determinism from a claim into a number.
+
+Architecture: `skarla/flow.py` — `flow(a, b)` returning a dense `(H,W,2)`
+field by pyramidal Lucas–Kanade; `warp_by_flow(img, uv, t)`; `interpolate(a, b,
+t)` doing forward-and-backward warping with an occlusion mask from flow
+divergence; `flicker(frames)` as the temporal-coherence figure. Pure NumPy,
+no new dependency.
+
+### 3. Keying and compositing — roadmap
+
+Chroma key, luma key and difference matting, with spill suppression and a
+premultiplied-alpha compositor. Essential for advertising and unavailable
+today: `image2motion` can only matte what the OS segmenter recognises as a
+subject.
+
+Architecture: `skarla/key.py` — `chroma_key(img, hue, tol, softness)`,
+`difference_key(img, plate)`, `spill_suppress`, `over(a, b)` in linear light
+with premultiplied alpha, and `despill_report()` measuring residual edge
+contamination.
+
+### 4. Procedural material library — roadmap
+
+A curated, parameterised set — wood, marble, metal, fabric, concrete, foliage
+— built from `noise.py` and the BRDFs in `three.py`. This is what replaces the
+diffusion model's *material* knowledge specifically, as distinct from its
+compositional knowledge.
+
+Architecture: `skarla/materials.py` — each material a function
+`(u, v, params) -> (albedo, roughness, normal, height)`, sampled by the
+rasteriser; plus `preview_sheet()` to see all of them at once.
+
+### 5. Composable asset library — roadmap
+
+The real blocker on "an LLM writes a video from a prompt". Today a model must
+author every polygon. With a library of parametric primitives — figures,
+props, environments, camera moves — the LLM composes rather than constructs,
+which is the difference between a paragraph and a thousand lines.
+
+Architecture: `skarla/assets/` with a manifest the MCP layer can enumerate, so
+a model can ask what exists before inventing it.
+
+### 6. Diffusion bridge — roadmap
+
+Make the hybrid above a first-class path: import a generated still, measure
+it, and attach it as a layer, texture or material sample with provenance
+recorded.
+
+Architecture: `skarla/bridge.py` — `import_still(path, role=...)` returning an
+asset with its measured palette, grain and SI, so a generated plate can be
+matched to the rest of the scene rather than dropped on top of it.
+
+### 7. Timeline / sequencer — roadmap, and the largest gap overall
+
+Unrelated to diffusion, and still the biggest hole: every renderer here
+produces exactly one shot.
+
+## Summary
+
+Of the capabilities people reach for diffusion to obtain, most are either
+already here, strictly better here, or buildable from classical methods at a
+tiny fraction of the cost. What genuinely requires a learned prior is the
+invention of plausible novel appearance — and the right response to that is not
+to reimplement it, but to buy exactly one still of it and animate that still
+deterministically.

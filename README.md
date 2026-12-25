@@ -237,6 +237,22 @@ python3 -m skarla.cli rigcheck shoot/*.jpg
 
 See [RIGCHECK.md](RIGCHECK.md).
 
+`texture.py` grows one sample of a material into any amount of it — exemplar
+synthesis by image quilting, with the join cut along the minimum-error seam
+rather than blended, so there is no visible grid. A megapixel takes 5s on a
+CPU, output is byte-identical for a given seed, and repetition is measured by
+autocorrelation so a collapse into tiling is a number rather than an opinion.
+This is the part of a diffusion model that is cheaply engineerable.
+
+```bash
+python3 -m skarla.cli texture stone.jpg -o out/stone.png --width 2048 --height 1024
+```
+
+See [TEXTURE.md](TEXTURE.md), and [DIFFUSION.md](DIFFUSION.md) for the honest
+audit of what a diffusion model offers, what of it is already here or strictly
+better here, and the one thing — a learned prior over natural images — that
+cannot be derived at any price.
+
 ## Seeing the binary
 
 ```bash
