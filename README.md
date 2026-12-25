@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 988 assertions, 13 suites
+python3 tests/run_all.py                 # 1233 assertions, 17 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -318,6 +318,47 @@ python3 -m skarla physics world.json --per-frame-only  # what a naive check miss
 See [CONSTRAIN.md](CONSTRAIN.md), and [THESIS.md](THESIS.md) for the founding
 claim restated as six falsifiable tests and measured.
 
+## Subjects, not just surfaces
+
+Noise gives you clouds, terrain, marble and water — a texture vocabulary. It
+cannot give you an astronaut, because noise has no notion of a part or a
+silhouette. `sdf.py` does: primitives, exact booleans, joints blended with a
+smooth minimum, one arm mirrored into two. A figure is about a dozen
+equations, with no mesh and no training data, and the **same distance that
+renders it does its collision** — sphere tracing and the swept check in
+`constrain.py` are the same algorithm.
+
+```bash
+python3 -m skarla critic scene.py --expect moon=#e8e4d8
+```
+
+See [SDF.md](SDF.md), including the operators that break the distance
+guarantee and what happens when they do.
+
+## Seeing your own mistakes
+
+`critic.py` measures what is wrong with a shot instead of looking at it:
+wrong colours, objects lit from disagreeing directions, torn surfaces,
+flicker, a planted foot that slides, a walk that is really a hop, pops,
+tunnelling, hiss, monotone narration, music fighting the picture, lip sync
+late or absent. Each finding names the frame, what was measured and what to
+do about it. A clean render produces **no findings at all** — a fault-finder
+that cries wolf gets ignored, so every check is tested on clean material too.
+
+`realism.py` measures the gap between a render and a photograph — clipped
+pixels, highlight rolloff, luma and chroma noise, acutance, vignette,
+fringing — and fits the post chain to close it. And `library.py` learns what
+"real" means from references you point at on your own disk, as a
+**distribution** rather than a constant:
+
+```
+noise_chroma_ratio   mine 0.0000   references 1.5429 +/- 0.0164   -94.0 sd
+```
+
+The mean settles after about eight references, not a million, because what is
+being learned is a few dozen numbers rather than how to draw. See
+[CRITIC.md](CRITIC.md), [REALISM.md](REALISM.md) and [LIBRARY.md](LIBRARY.md).
+
 ## Seeing the binary
 
 ```bash
@@ -391,6 +432,10 @@ skarla/
   vision.py    colour tracking, occupancy, assertions
   solve.py     fit scene parameters to a reference by rendering and measuring
   constrain.py exact collision, swept so nothing passes through anything
+  sdf.py       subjects from equations: CSG, sphere tracing, free collision
+  critic.py    sixteen measurements that say what is wrong, and where
+  realism.py   the statistics that separate camera from CG, and the grade
+  library.py   learn a style from references you chose, no training
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
   ingest.py    decode, style profiles, scaffolding, matching, autotune
@@ -399,7 +444,7 @@ skarla/
   mcp_server.py / ollama_agent.py     transports
   codec/       apng.py  gif.py  ffmpeg.py
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         988 assertions, no test framework needed
+tests/         1233 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 

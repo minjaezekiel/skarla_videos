@@ -68,6 +68,10 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Numeric computer vision** | `vision.py` | colour tracking, path length, speed, occupancy, assertions |
 | **Fitting a render to a reference** | `solve.py` | recovers 5 hidden parameters to 0.00px; blur ladder and one-object-at-a-time are both load-bearing |
 | **Impossible states refused** | `constrain.py` | exact convex geometry, swept so nothing tunnels through anything, at any speed |
+| **Subjects from equations** | `sdf.py` | CSG, smooth joints, sphere tracing; collision free from the same field |
+| **Automatic fault-finding** | `critic.py` | 16 checks: colour, lighting, walk cycles, lip sync, hiss, physics — each names the frame and the fix |
+| **Photographic statistics** | `realism.py` | what separates camera from CG, measured, and a grade fitted to close it |
+| **Style from references** | `library.py` | learn a look from a dozen local files as a distribution; no training, nothing uploaded |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
 | Audio synthesis | `audio.py` | oscillators, ADSR, filters, delay, reverb, limiter |
 | **Own RIFF/WAV writer** | `audio.py` | 16/24/32-bit, hand-built header |

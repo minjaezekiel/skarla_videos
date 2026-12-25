@@ -972,9 +972,9 @@ def t_filmstrip(scene=None, clip=None, cols=4, samples=12, scale=0.5,
       "that are already there; no model, no invented detail. Returns the "
       "parameters it chose so they can be read and edited.",
       S(scene=STR, image=STR, reference=STR, budget=INT, fidelity=NUM,
-        output=STR))
+        output=STR, library=STR, tag=STR))
 def t_make_photographic(scene=None, image=None, reference=None, budget=240,
-                        fidelity=1.4, output=None):
+                        fidelity=1.4, output=None, library=None, tag=None):
     import numpy as np
     from . import realism
     if scene:
@@ -984,7 +984,13 @@ def t_make_photographic(scene=None, image=None, reference=None, budget=240,
     else:
         return _txt("give either scene or image")
     before = realism.measure(frame)
+    tgt = tol = None
+    if library:
+        from . import library as lib_mod
+        lib = lib_mod.Library(_path(library))
+        tgt, tol = lib.target(tag), lib.tolerance(tag)
     fit = realism.match(frame, reference=_path(reference) if reference else None,
+                        target=tgt, tolerance=tol,
                         budget=int(budget), fidelity=float(fidelity))
     out = realism.apply(frame, fit.params)
     after = realism.measure(out)
@@ -1005,6 +1011,62 @@ def t_make_photographic(scene=None, image=None, reference=None, budget=240,
                  "file": saved,
                  "note": "statistics only -- this cannot fix wrong geometry or "
                          "implausible lighting. Run review_shot for that."})
+
+
+@tool("reference_add", "Import image, video or audio references from this "
+      "machine into a style library and measure them. Give a file or a "
+      "folder. Nothing is copied or uploaded -- only measurements are kept. "
+      "This is how the tool learns what 'real' looks like without training: "
+      "a dozen references you chose, not a million you did not.",
+      S(path=STR, library=STR, tags=S_LIST, deep=BOOL, count=INT))
+def t_reference_add(path, library="references", tags=(), deep=False, count=12):
+    from . import library as lib_mod
+    if isinstance(tags, str):
+        tags = tuple(x.strip() for x in tags.split(",") if x.strip())
+    lib = lib_mod.Library(_path(library))
+    p = _path(path)
+    if os.path.isdir(p):
+        added = lib.add_folder(p, tags=tuple(tags), count=int(count), deep=bool(deep))
+        failed = getattr(lib, "failed", [])
+    else:
+        added = [lib.add(p, tags=tuple(tags), count=int(count), deep=bool(deep))]
+        failed = []
+    return _txt({"added": [str(r) for r in added], "failed": failed,
+                 "library_size": len(lib), "tags": lib.tags(),
+                 "summary": lib.summary(tags[0] if tags else None)})
+
+
+@tool("reference_compare", "Measure how far a render falls outside what the "
+      "reference library actually does, per statistic, in standard "
+      "deviations of the references. Says exactly which intricate detail is "
+      "wrong -- 'zero chroma noise where every real plate has 1.54' -- not "
+      "just that something looks off.",
+      S(scene=STR, clip=STR, library=STR, tag=STR, samples=INT))
+def t_reference_compare(scene=None, clip=None, library="references", tag=None,
+                        samples=8):
+    from . import library as lib_mod
+    lib = lib_mod.Library(_path(library))
+    if scene:
+        sc = _scene(scene)
+        n = min(int(samples), sc.frame_count)
+        frames = [sc.render_frame(round(i * (sc.frame_count - 1) / max(n - 1, 1)))
+                  for i in range(n)]
+    elif clip:
+        from .ingest import decode
+        frames = decode(_path(clip))["frames"][:int(samples)]
+    else:
+        return _txt("give either scene or clip")
+    r = lib.compare(frames, tag)
+    if "error" in r:
+        return _txt(r)
+    rows = {j: {k: (round(v, 4) if isinstance(v, float) else v)
+                for k, v in r["statistics"][j].items()}
+            for j in r["outside_reference_range"]}
+    return _txt({"references": r["references"], "worst": r["worst"],
+                 "outside_reference_range": rows,
+                 "summary": lib.summary(tag),
+                 "next": "pass target=library.target(tag) and "
+                         "tolerance=library.tolerance(tag) to make_photographic"})
 
 
 def schemas() -> list[dict]:

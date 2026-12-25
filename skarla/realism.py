@@ -141,21 +141,40 @@ _TOL = {
 }
 
 
-def distance(frame, reference=None) -> dict:
-    """Per-statistic distance from a reference frame, or from camera norms."""
+def distance(frame, reference=None, target=None, tolerance=None) -> dict:
+    """Per-statistic distance from a reference frame, a target, or camera norms.
+
+    `target` is a dict of statistic means -- what `library.Library.target`
+    returns -- so a grade can be aimed at the central tendency of references
+    you chose rather than at the constants in this file. Pass `tolerance`
+    alongside it (`library.tolerance`) to judge each statistic against the
+    spread real examples of that style actually show, which is a far better
+    yardstick than a number somebody typed here.
+    """
     got = measure(frame)
-    want = measure(reference) if reference is not None else dict(CAMERA)
-    return {k: abs(got[k] - want[k]) / _TOL[k] for k in _TOL if k in got}
+    if target is not None:
+        want = dict(target)
+    elif reference is not None:
+        want = measure(reference)
+    else:
+        want = dict(CAMERA)
+    tol = dict(_TOL)
+    if tolerance:
+        tol.update({k: max(float(v), 1e-4) for k, v in tolerance.items()})
+    keys = [k for k in want if k in got and k in tol]
+    return {k: abs(got[k] - want[k]) / tol[k] for k in keys}
 
 
-def score(frame, reference=None) -> float:
+def score(frame, reference=None, target=None, tolerance=None) -> float:
     """How photographed a frame looks, 0 to 1.
 
     This measures photographic *statistics*, not whether the picture is any
     good. A nonsensical image with film grain and a rolled-off highlight
     scores well. Pair it with `critic.review` for the other half.
     """
-    d = distance(frame, reference)
+    d = distance(frame, reference, target, tolerance)
+    if not d:
+        return float("nan")
     return float(np.exp(-np.mean(list(d.values()))))
 
 
@@ -231,7 +250,8 @@ class Match:
 
 
 def match(frame, reference=None, budget: int = 240, seed: int = 0,
-          method: str = "pattern", fidelity: float = 1.4) -> Match:
+          method: str = "pattern", fidelity: float = 1.4,
+          target=None, tolerance=None) -> Match:
     """Find the post-chain parameters that make a frame's statistics match.
 
     This is `solve.fit` pointed at a grade rather than at geometry. The
@@ -260,7 +280,7 @@ def match(frame, reference=None, budget: int = 240, seed: int = 0,
     base = _arr(frame)
     ref = _arr(reference) if reference is not None else None
     t0 = time.time()
-    before = score(base, ref)
+    before = score(base, ref, target, tolerance)
 
     calls = {"n": 0}
 
@@ -273,7 +293,7 @@ def match(frame, reference=None, budget: int = 240, seed: int = 0,
     base_contrast = float(np.percentile(base_y, 95) - np.percentile(base_y, 5))
 
     def loss(img):
-        stat = float(np.mean(list(distance(img, ref).values())))
+        stat = float(np.mean(list(distance(img, ref, target, tolerance).values())))
         if fidelity <= 0:
             return stat
         y = _lum(img)
@@ -289,7 +309,8 @@ def match(frame, reference=None, budget: int = 240, seed: int = 0,
                   start={k: (lo + hi) / 2 for k, (lo, hi) in SPACE.items()})
     out = apply(base, r.params, seed=seed)
     return Match(params=r.params, score_before=before,
-                 score_after=score(out, ref), evaluations=calls["n"],
+                 score_after=score(out, ref, target, tolerance),
+                 evaluations=calls["n"],
                  seconds=time.time() - t0)
 
 
@@ -303,7 +324,8 @@ _SHORT = {"clipped": "clip", "highlight_rolloff": "rolloff",
 
 
 def filmstrip(frames, cols: int = 4, scale: float = 1.0, reference=None,
-              annotate: bool = True, bg="#15181f", fg="#9aa4b2"):
+              annotate: bool = True, bg="#15181f", fg="#9aa4b2",
+              target=None, tolerance=None):
     """Every frame as one image, each labelled with its own measurements.
 
     An agent that wants to judge a shot can look at one picture instead of
@@ -345,9 +367,11 @@ def filmstrip(frames, cols: int = 4, scale: float = 1.0, reference=None,
         sheet.paste(im, (x, y))
         if not annotate:
             continue
-        dist = distance(frames[i], reference)
+        dist = distance(frames[i], reference, target, tolerance)
+        if not dist:
+            continue
         worst = max(dist, key=dist.get)
-        s = score(frames[i], reference)
+        s = score(frames[i], reference, target, tolerance)
         label = f"{i:02d} r{s:.2f} {_SHORT.get(worst, worst)} {dist[worst]:.0f}x"
         # Trim to the cell. An untrimmed label runs straight into the next
         # frame's, and a contact sheet whose captions overlap is worse than
