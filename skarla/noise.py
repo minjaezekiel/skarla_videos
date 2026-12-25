@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Vectorised value noise and fBm. The cure for flat fills.
 
 Surface variation is what separates a vector drawing from a rendered image:

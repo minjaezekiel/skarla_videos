@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Motion transfer: read a performance out of footage, drive a rig with it.
 
 A reference clip of someone walking contains a walk. The walk is not in their

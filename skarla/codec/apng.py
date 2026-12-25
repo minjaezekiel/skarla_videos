@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """APNG writer, built byte by byte from the PNG spec. stdlib only (zlib).
 
 An animated PNG is a normal PNG with three extra chunk types:

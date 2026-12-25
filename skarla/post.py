@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Post-processing: the cheap half of looking rendered.
 
 Measured against studio CGI, a flat render loses most of its ground on colour

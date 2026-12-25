@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Audio: synthesis, mixing and a WAV writer built byte by byte from RIFF.
 
 Same principle as the video side -- the signal is authored as a function, not

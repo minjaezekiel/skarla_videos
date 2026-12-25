@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Easing curves. Every function maps 0..1 -> 0..1 (approximately)."""
 import math
 

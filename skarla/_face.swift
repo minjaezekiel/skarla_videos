@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Per-frame face analysis over a whole recording, in one process.
 //
 // Running the single-image matte helper once per frame costs about a second

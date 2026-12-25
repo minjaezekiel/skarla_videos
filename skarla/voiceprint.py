@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Measure a real voice from a recording, and match synthesis to it.
 
 Intended for your own voice, recorded with your consent. Analysing a recording

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The agent-facing tool surface: one registry, many transports.
 
 Every capability an AI needs to generate or edit video lives here as a plain

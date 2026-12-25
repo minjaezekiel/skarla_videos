@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Integrated physics instead of keyframes -- still a pure function of t.
 
 State is recomputed from t=0 each frame, so frames stay independent and any

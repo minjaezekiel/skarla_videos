@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests for motion transfer.
 
 The central claim -- that angles transfer across bodies and positions do not --

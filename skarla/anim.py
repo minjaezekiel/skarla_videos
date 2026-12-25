@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Scene: a deterministic function of time, plus keyframe/tween helpers.
 
 The whole model is: frame = f(t). No hidden state, so any frame can be rendered

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """A camera, not a pile of sliders.
 
 `post.py` exposes bloom strength, vignette amount, blur radius -- the knobs an

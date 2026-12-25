@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 from .apng import write_apng, write_png
 from .gif import write_gif, lzw_encode
 from . import ffmpeg

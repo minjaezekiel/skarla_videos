@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """skarla -- write video and animation directly, then look at it.
 
 Author frames as code, verify them with contact sheets and diagnostics, export

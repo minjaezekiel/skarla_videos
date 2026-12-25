@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """skarla command line. `python -m skarla <command> ...`"""
 from __future__ import annotations
 import argparse, json, os, sys, time

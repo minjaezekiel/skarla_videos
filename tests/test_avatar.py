@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests for the consented avatar pipeline.
 
 The selection algorithm is tested against a synthetic take whose geometry is

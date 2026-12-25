@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests for encode preflight and the quality ladder.
 
 Colour-space values are checked against the published Rec.709 primaries

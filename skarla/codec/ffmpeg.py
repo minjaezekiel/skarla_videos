@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Optional H.264 / WebM / ProRes export by piping raw RGB frames into ffmpeg.
 
 This is the one place we hand off to a real codec: entropy-coded, motion-

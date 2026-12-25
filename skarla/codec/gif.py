@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GIF89a writer with a from-scratch LZW compressor. stdlib only.
 
 GIF is the one real video-ish format simple enough to emit end to end by hand,

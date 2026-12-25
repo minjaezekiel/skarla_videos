@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Extract a video's audio track to 16-bit WAV. macOS, no ffmpeg needed.
 // usage: swift _audio_grab.swift <input> <out.wav> [startSeconds] [durationSeconds]
 import AVFoundation

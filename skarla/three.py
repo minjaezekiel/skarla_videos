@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """A software 3D renderer: z-buffered triangle rasteriser with per-pixel shading.
 
 This is what closes the measured gap against rendered CGI. A flat vector fill

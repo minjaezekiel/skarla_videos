@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """A real motion-graphics shot: staggered text, wipe, underline, bloom.
 
 This is the kind of thing a diffusion model is bad at and code is exact at --

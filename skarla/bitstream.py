@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Look inside the file: container structure, chunk by chunk, beside the picture.
 
 This is the honest form of "see the binary". You get the real structure of a

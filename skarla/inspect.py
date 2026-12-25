@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Seeing the output cheaply.
 
 Two tiers, deliberately:

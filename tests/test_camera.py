@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests for the physical camera model.
 
 Where a number has a published value -- angle of view, circle of confusion,
