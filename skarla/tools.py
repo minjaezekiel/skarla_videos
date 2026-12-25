@@ -815,6 +815,93 @@ def motion_transfer(image, reference, output, mode="absolute", duration=None,
                  "probe": format_probe(probe(sc))})
 
 
+# ---- constraints and solving -------------------------------------------------
+@tool("check_physics", "Check a shot for impossible motion: bodies overlapping, "
+      "leaving frame, floating unsupported, moving too fast, or passing through "
+      "an obstacle between frames. Catches tunnelling, which a per-frame check "
+      "cannot. Give bodies as name -> {shape}, where shape is "
+      "{circle:[x,y,r]} or {box:[x,y,w,h]} or {poly:[[x,y],...]}, plus "
+      "static/solid/max_speed/rests_on. Paths map a body name to a list of "
+      "[x,y] positions, one per frame.",
+      S(bodies={"type": "object"}, paths={"type": "object"},
+        region=ARR_NUM, per_frame_only=BOOL))
+def t_check_physics(bodies, paths=None, region=None, per_frame_only=False):
+    from . import constrain as K
+
+    def shape_of(d):
+        if "circle" in d:
+            return K.circle(*d["circle"])
+        if "box" in d:
+            return K.box(*d["box"])
+        if "poly" in d:
+            return K.polygon(d["poly"])
+        raise ValueError(f"shape needs circle, box or poly; got {sorted(d)}")
+
+    w = K.World(region=tuple(region) if region else None)
+    for name, spec in bodies.items():
+        w.add(name, shape_of(spec), static=bool(spec.get("static", False)),
+              solid=bool(spec.get("solid", True)),
+              max_speed=float(spec.get("max_speed", float("inf"))),
+              rests_on=tuple(spec.get("rests_on", ())))
+    if paths:
+        pts = {k: [tuple(p) for p in v] for k, v in paths.items()}
+        vs = w.trajectory(pts, substep=not per_frame_only)
+    else:
+        vs = w.check({})
+    return _txt({"possible": not vs,
+                 "violations": [{"rule": v.rule, "body": v.body, "other": v.other,
+                                 "amount": round(v.amount, 4), "frame": v.frame}
+                                for v in vs],
+                 "note": ("a per-frame check cannot see a body crossing an "
+                          "obstacle between two frames; this swept the motion"
+                          if not per_frame_only else
+                          "per-frame only: tunnelling was NOT checked")})
+
+
+@tool("fit_scene", "Find the scene parameters whose render best matches a "
+      "reference image, by rendering, measuring and adjusting -- no diffusion "
+      "model. Give a scene file exposing build(**params), the parameter ranges, "
+      "and the reference. Fit one object at a time with 'parts' for many "
+      "objects: it is about a hundred times more accurate than fitting them all "
+      "at once.",
+      S(scene=STR, space={"type": "object"}, target=STR, budget=INT,
+        method=STR, parts={"type": "array", "items": {"type": "object"}}))
+def t_fit_scene(scene, target, space=None, budget=400, method="pattern",
+                parts=None):
+    import importlib.util as _iu
+
+    from . import solve
+    spec = _iu.spec_from_file_location("fit_target", _path(scene))
+    m = _iu.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    if not hasattr(m, "build"):
+        return _txt(f"{scene} must define build(**params) returning a Scene "
+                    "or an image")
+
+    def render(p):
+        out = m.build(**p)
+        return out.render_frame(0) if hasattr(out, "render_frame") else out
+
+    tgt = _path(target)
+    if parts:
+        r = solve.compose(render, [{k: tuple(v) for k, v in p.items()}
+                                   for p in parts], tgt,
+                          budget=int(budget), method=method)
+        per = [{"loss": round(x.loss, 5), "renders": x.evaluations}
+               for x in r.parts]
+    else:
+        r = solve.fit(render, {k: tuple(v) for k, v in (space or {}).items()},
+                      target=tgt, budget=int(budget), method=method)
+        per = None
+    return _txt({"params": {k: round(v, 4) for k, v in r.params.items()},
+                 "loss": round(r.loss, 5),
+                 "start_loss": round(r.start_loss, 5),
+                 "scale": "0 is exact; 1.0 per unit weight is as wrong as a "
+                          "blank grey frame",
+                 "renders": r.evaluations, "seconds": round(r.seconds, 1),
+                 "parts": per})
+
+
 def schemas() -> list[dict]:
     """Tool list in MCP shape."""
     return [{"name": t.name, "description": t.description, "inputSchema": t.schema}

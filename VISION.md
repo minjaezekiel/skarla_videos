@@ -66,6 +66,8 @@ backend-agnostic. That layer is the genuinely novel part.
 | Cinematic post chain | `post.py` | ACES/filmic tonemap, DOF from z-buffer, bloom, CA, vignette, grain, lift/gamma/gain |
 | **Cheap verification** | `inspect.py` | `probe` catches blank/static/clipped/flat for ~zero cost |
 | **Numeric computer vision** | `vision.py` | colour tracking, path length, speed, occupancy, assertions |
+| **Fitting a render to a reference** | `solve.py` | recovers 5 hidden parameters to 0.00px; blur ladder and one-object-at-a-time are both load-bearing |
+| **Impossible states refused** | `constrain.py` | exact convex geometry, swept so nothing tunnels through anything, at any speed |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
 | Audio synthesis | `audio.py` | oscillators, ADSR, filters, delay, reverb, limiter |
 | **Own RIFF/WAV writer** | `audio.py` | 16/24/32-bit, hand-built header |
@@ -167,6 +169,30 @@ entropy-coded. Editing is decode → author → re-encode, which is lossless at 
 authoring layer and is what this toolkit does end to end.
 
 ---
+
+## The founding claim, tested
+
+The thesis this project started from is itself under test, not assumed:
+`python3 tests/thesis.py` restates it as six falsifiable claims and measures
+each. Currently **16/16**. See [THESIS.md](THESIS.md).
+
+What that exercise settled, and what it did not:
+
+- Writing the encoding directly, measuring instead of looking, iterating to a
+  target, refusing impossible states, running without a GPU, and producing
+  identical bytes twice — **all demonstrated, with numbers**.
+- **Pixels are not searchable** and never will be: 10^1,893,917 states for one
+  512×512 frame. The knob is parameters. An early "success" at per-pixel search
+  turned out to be circular — the loss already held every target pixel.
+- **Photorealism is not the gap.** Film has rendered photoreal CG for thirty
+  years, and a physically-based renderer's ceiling is higher than diffusion's:
+  correct reflections, consistent shadows, and the same face from a second
+  camera angle are things diffusion cannot do at all, having no scene.
+- **Asset provenance is the gap.** Diffusion ships a billion-image library
+  compressed into weights, so "astronaut" costs nothing; a renderer needs the
+  geometry to exist. The route across is parametric assets fitted to references
+  by `solve.py` — the circle recovery is that mechanism at the smallest
+  possible scale. This is the open work.
 
 ## Likeness policy
 

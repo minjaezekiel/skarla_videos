@@ -11,7 +11,8 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 777 assertions, 9 suites
+python3 tests/run_all.py                 # 988 assertions, 13 suites
+python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
 ---
@@ -270,6 +271,53 @@ Retiming is not a universal win and [FLOW.md](FLOW.md) says where the line is:
 an inserted frame costs 0.08–0.25s, so it pays on the 3D-with-post tier and
 loses badly on cheap 2D scenes.
 
+## Tweaking until the picture appears
+
+`solve.py` is the loop the whole project was started for: render a guess,
+measure how wrong it is, adjust, repeat — no diffusion model, no weights, no
+GPU. Given a reference image it recovers five hidden scene parameters to
+**0.00px on the centre and 0.001 on the hue** in 400 renders, where the same
+budget spent at random gets 36px.
+
+```bash
+python3 -m skarla fit scene.py reference.png \
+    --param cx=0:128 --param cy=0:96 --param r=4:45 --budget 400
+```
+
+Two findings made it work, and both are counterintuitive enough to be worth
+stating. **Blur is load-bearing**: fitting at full detail is twenty times
+worse, because you are only credited for drawing an object once its position
+*and* size *and* colour are all close at once, so every method otherwise
+converges on shrinking the object out of existence. And **objects must be
+fitted one at a time**: sixteen parameters at once recovers positions to
+23.55px, while the same four objects fitted in sequence come back to **0.25px
+on fewer renders**, making the cost of a scene linear in its object count
+rather than geometric. [SOLVE.md](SOLVE.md) has the full account, including the
+two bugs that made early results look better than they were.
+
+## Making impossible shots impossible
+
+`constrain.py` is the thing with no diffusion equivalent. A diffusion model has
+no variable holding how many fingers a hand has, so every mitigation is a
+filter applied after the fact. Here a ball is at a position and a tree occupies
+a region, and whether one is inside the other has an exact answer available
+*before a pixel is computed*.
+
+The guarantee is won on **tunnelling**. A ball travelling 40px per frame past a
+12px trunk has zero overlap at every single frame — a per-frame check reports
+nothing wrong — and has still gone straight through it. Conservative
+advancement cannot miss it, and does not degrade with speed: a 2px disc
+crossing a **1px** wall at 1,000,000px per frame is still stopped at x=498.00,
+the exact answer.
+
+```bash
+python3 -m skarla physics world.json                   # exit 1 if impossible
+python3 -m skarla physics world.json --per-frame-only  # what a naive check misses
+```
+
+See [CONSTRAIN.md](CONSTRAIN.md), and [THESIS.md](THESIS.md) for the founding
+claim restated as six falsifiable tests and measured.
+
 ## Seeing the binary
 
 ```bash
@@ -341,6 +389,8 @@ skarla/
   post.py      tonemap, DOF, bloom, CA, vignette, grain, grade
   inspect.py   probe, contact sheets, audio measurement, spectrogram
   vision.py    colour tracking, occupancy, assertions
+  solve.py     fit scene parameters to a reference by rendering and measuring
+  constrain.py exact collision, swept so nothing passes through anything
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
   ingest.py    decode, style profiles, scaffolding, matching, autotune
@@ -349,7 +399,8 @@ skarla/
   mcp_server.py / ollama_agent.py     transports
   codec/       apng.py  gif.py  ffmpeg.py
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         777 assertions, no test framework needed
+tests/         988 assertions, no test framework needed
+               thesis.py tests the founding claim itself
 ```
 
 ## This machine

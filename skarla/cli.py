@@ -269,6 +269,73 @@ def cmd_retime(args):
     return 0
 
 
+def cmd_fit(args):
+    """Search the scene's parameters for the ones that match a reference."""
+    import importlib.util as iu
+    from . import solve
+    spec = iu.spec_from_file_location("fit_scene_module", args.scene)
+    mod = iu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if not hasattr(mod, "build"):
+        print(f"{args.scene} must define build(**params)"); return 1
+    space = {}
+    for item in args.param:
+        try:
+            name, rng = item.split("=", 1)
+            lo, hi = rng.split(":", 1)
+            space[name] = (float(lo), float(hi))
+        except ValueError:
+            print(f"bad --param {item!r}; want NAME=LO:HI"); return 1
+    if not space:
+        print("give at least one --param NAME=LO:HI"); return 1
+
+    def render(p):
+        out = mod.build(**p)
+        return out.render_frame(0) if hasattr(out, "render_frame") else out
+
+    r = solve.fit(render, space, target=args.target, budget=args.budget,
+                  method=args.method, seed=args.seed,
+                  anneal=() if args.flat else None)
+    print(r)
+    print("  (loss 0 is exact; 1.0 per unit weight is as wrong as a blank frame)")
+    for k in sorted(r.params):
+        print(f"  {k} = {r.params[k]:.4f}")
+    return 0
+
+
+def cmd_physics(args):
+    """Say whether a shot is physically possible, and where it is not."""
+    import json
+    from . import constrain as K
+    spec = json.load(open(args.world))
+
+    def shape_of(d):
+        if "circle" in d: return K.circle(*d["circle"])
+        if "box" in d:    return K.box(*d["box"])
+        if "poly" in d:   return K.polygon(d["poly"])
+        raise ValueError(f"shape needs circle, box or poly; got {sorted(d)}")
+
+    region = spec.get("region")
+    w = K.World(region=tuple(region) if region else None)
+    for name, b in spec["bodies"].items():
+        w.add(name, shape_of(b), static=bool(b.get("static", False)),
+              solid=bool(b.get("solid", True)),
+              max_speed=float(b.get("max_speed", float("inf"))),
+              rests_on=tuple(b.get("rests_on", ())))
+    paths = {k: [tuple(p) for p in v] for k, v in spec.get("paths", {}).items()}
+    vs = (w.trajectory(paths, substep=not args.per_frame_only) if paths
+          else w.check({}))
+    if not vs:
+        print("possible: no rule is broken"
+              + ("  (per-frame only -- tunnelling was NOT checked)"
+                 if args.per_frame_only else ""))
+        return 0
+    print(f"IMPOSSIBLE: {len(vs)} violation(s)")
+    for v in vs:
+        print(f"  {v}")
+    return 1
+
+
 def cmd_texture(args):
     """Grow one sample of a material into any amount of it."""
     from .texture import quilt, tileable, measure
@@ -536,6 +603,27 @@ def build_parser():
     tx.add_argument("--tileable", action="store_true",
                     help="make it tile seamlessly with itself")
     tx.set_defaults(fn=cmd_texture, attr=None, duration=None, fps=None, ss=None)
+
+    ft = sub.add_parser("fit", help="find the parameters that reproduce a "
+                                    "reference image, by rendering and measuring")
+    ft.add_argument("scene", help="a .py file defining build(**params)")
+    ft.add_argument("target", help="the reference image to match")
+    ft.add_argument("--param", action="append", default=[], metavar="NAME=LO:HI",
+                    help="a parameter and its range; repeat for each one")
+    ft.add_argument("--budget", type=int, default=400, help="renders to spend")
+    ft.add_argument("--method", default="pattern",
+                    choices=["pattern", "spsa", "auto", "random"])
+    ft.add_argument("--seed", type=int, default=0)
+    ft.add_argument("--flat", action="store_true",
+                    help="no blur ladder; about twenty times worse, for comparison")
+    ft.set_defaults(fn=cmd_fit, attr=None, duration=None, fps=None, ss=None)
+
+    ph = sub.add_parser("physics", help="check a shot for impossible motion, "
+                                       "including passing through obstacles")
+    ph.add_argument("world", help="a JSON file: {bodies:{...}, paths:{...}, region:[...]}")
+    ph.add_argument("--per-frame-only", action="store_true",
+                    help="skip the swept check, to show what it would miss")
+    ph.set_defaults(fn=cmd_physics, attr=None, duration=None, fps=None, ss=None)
 
     rc = sub.add_parser("rigcheck",
                         help="will this photo rig? check before you shoot")
