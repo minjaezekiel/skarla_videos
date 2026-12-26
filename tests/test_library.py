@@ -185,6 +185,90 @@ check("repr says where it is and how big", "13 references" in repr(lib))
 check("filtering by kind works", len(lib.all(kind="audio")) == 0)
 check("voices() is empty with no audio references", lib.voices() == {})
 
+# ------------------------------------------------ fetching and the prior
+# `add` indexes a file already here; `fetch` goes and gets one. The
+# network half cannot be tested offline, so these test everything round
+# it: what the bytes are allowed to be, where they are allowed to land,
+# what is remembered about where they came from, and what a library
+# turns into when retrieval asks it for pixels.
+
+print("\n-- what a download is allowed to be --")
+
+check("a PNG is recognised by its bytes",
+      library.sniff(b"\x89PNG\r\n\x1a\n" + b"\0" * 8) == ".png")
+check("and a JPEG", library.sniff(b"\xff\xd8\xff\xe0" + b"\0" * 8) == ".jpg")
+check("and a GIF", library.sniff(b"GIF89a" + b"\0" * 8) == ".gif")
+check("and an MP4, which hides its brand at byte four",
+      library.sniff(b"\0\0\0 ftypisom" + b"\0" * 8) == ".mp4")
+check("a QuickTime is told apart from an MP4",
+      library.sniff(b"\0\0\0 ftypqt  " + b"\0" * 8) == ".mov")
+check("a WEBP is not mistaken for an AVI",
+      library.sniff(b"RIFF\0\0\0\0WEBPVP8 ") == ".webp")
+check("an HTML error page is refused",
+      library.sniff(b"<!DOCTYPE html><html>") is None)
+check("so is an empty body", library.sniff(b"") is None)
+check("and so is something that merely ends in .png",
+      library.sniff(b"not an image at all, despite the name") is None)
+
+print("\n-- a fetch that never leaves the machine --")
+
+lib2 = library.Library(os.path.join(TMP, "fetched"))
+for bad in ("file:///etc/passwd", "ftp://example.com/x.png", "/tmp/x.png"):
+    try:
+        lib2.fetch(bad)
+        check(f"{bad.split(':')[0]} is refused", False)
+        break
+    except ValueError:
+        pass
+    except Exception as e:
+        check(f"{bad.split(':')[0]} is refused", False, type(e).__name__)
+        break
+else:
+    check("only http and https are fetched", True)
+
+check("fetch_many collects failures instead of losing the batch",
+      lib2.fetch_many(["file:///nope.png", "ftp://nope/x.jpg"])
+      == {"got": [], "failed": lib2.fetch_many(
+          ["file:///nope.png", "ftp://nope/x.jpg"])["failed"]})
+res = lib2.fetch_many(["file:///nope.png", "ftp://nope/x.jpg"])
+check("and names every one that failed", len(res["failed"]) == 2
+      and res["got"] == [])
+
+print("\n-- provenance, because an index of other people's pictures "
+      "is a licensing question --")
+
+check("a local reference says it is local",
+      "local file" in lib.provenance())
+check("an empty library says so",
+      "nothing" in library.Library(os.path.join(TMP, "none")).provenance())
+r0 = lib.all()[0]
+r0.extra["provenance"] = {"source": "https://example.org/a.png",
+                          "fetched": 1.0, "sha256": "ab" * 32,
+                          "bytes": 10, "content_type": "image/png",
+                          "licence": "CC0", "credit": "Someone"}
+txt = lib.provenance()
+check("a fetched one names its source, licence and credit",
+      "https://example.org/a.png" in txt and "CC0" in txt
+      and "Someone" in txt)
+
+print("\n-- the library as a prior for retrieval --")
+
+pr = lib.prior(patch=8, dim=16, scale=0.5, limit=6)
+check("it yields pixels, not just numbers", pr["n"] > 0
+      and pr["frames"][0].ndim == 3)
+check("a patch bank comes out of it", pr["bank"].total > 1000)
+check("so does a natural-scene model", pr["model"].n_blocks > 0)
+check("and the top-octave target these references actually have",
+      0.0 < pr["octave"] < 1.0)
+check("the lens roll-off is fitted per image, attenuating only",
+      pr["mtf_of"](pr["frames"][0]).gain.max() <= 1.0 + 1e-9)
+check("frames() honours a limit", len(lib.frames(limit=3)) == 3)
+try:
+    library.Library(os.path.join(TMP, "none")).prior()
+    check("an empty library cannot be a prior", False)
+except ValueError:
+    check("an empty library cannot be a prior", True)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{'=' * 52}\n{PASS} passed, {FAIL} failed\n{'=' * 52}")
 sys.exit(1 if FAIL else 0)

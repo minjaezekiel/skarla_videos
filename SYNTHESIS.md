@@ -303,6 +303,67 @@ document should be updated to say so.
 
 ---
 
+## 5b. Why sampling from pure noise collapsed, and what fixed it
+
+For a long time `sample()` from pure noise produced grey mush: standard
+deviation 0.030 against a real frame's 0.274, nine times too flat, while
+scoring *well* on `nss` — a flat average sits comfortably near the centre
+of any distribution.
+
+Three explanations were tested and two were wrong.
+
+**Not the softmax.** The `draw` parameter picks one neighbour instead of
+averaging k of them, and its docstring claims that is what restores lost
+detail. Measured at stride 1: `draw=0` gives std 0.0325 and `draw=1.0`
+gives 0.0326. A 0.3% difference. Mode-averaging was never the cause.
+
+**Not the schedule.** Twelve times the rungs bought 31% more variance
+(0.0597 → 0.0785 from 8 rungs to 96) at twelve times the cost. Whatever
+was wrong, it was not that the chain had too few steps to break symmetry.
+
+**Partly the overlap average.** Going from 64× overlap at stride 1 to no
+overlap at all at stride 8 moved std 0.033 → 0.100. That is 3× of a 9×
+deficit, and it is real — but at stride 8 with `draw=1.0` the output is
+literally a mosaic of verbatim real patches, and it was *still* 2.7× too
+flat.
+
+The residual is structural, and once stated it is obvious. **An 8×8 patch
+cannot express image-scale layout.** On a 96×128 canvas it is 0.4% of the
+frame, so nothing in the index knows where a horizon goes. At σ larger
+than the data's own standard deviation the posterior mean given pure noise
+*is* the dataset mean — that is the correct answer, not a defect.
+Retrieval against a random query returns whatever sits nearest the data
+centroid, the flat patches; the next rung queries a flat state and
+retrieves flat patches again. Every step is right and the fixed point is
+grey.
+
+`cascade()` fixes it by starting small, which is how texture synthesis and
+cascaded diffusion both solve the same problem. On a 12×16 canvas an 8×8
+patch covers a third of the frame, so it *is* a layout:
+
+| route | std | octave |
+|---|---|---|
+| real frame | 0.274 | 0.0019 |
+| flat, 8 rungs | 0.060 | 0.0325 |
+| flat, 96 rungs | 0.079 | 0.0146 |
+| **cascade 12×16 → 96×128** | **0.163** | **0.0042** |
+
+The shape of it is the confirmation: the 12×16 level alone reaches 0.156
+in four hundredths of a second, and every finer level *holds* that
+variance rather than decaying it.
+
+One caveat that matters for reading these numbers. The eight-frame bank
+used here is drawn from different videos, and the sampler locks onto one
+of them — a mode, which is what an unconditioned sampler should do. Scored
+against the source it actually matched rather than against the
+highest-contrast frame in the set, the cascade reaches **84% of the right
+variance**, not 59%.
+
+What remains is not variance, colour or spectrum. It is that the output is
+plausible *texture with no objects in it*, and that is the honest ceiling
+of a patch prior with no conditioning signal. The index has no concept of
+a boy. Supplying one is what `concept.py` and an anchor render are for.
+
 ## 6. What this is not
 
 It is not a diffusion model, and it is not a replacement for one. It has

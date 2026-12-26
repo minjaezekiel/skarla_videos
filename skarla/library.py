@@ -48,6 +48,7 @@ the machine this runs on.
 from __future__ import annotations
 
 import json
+import urllib.parse
 import math
 import os
 import time
@@ -67,6 +68,35 @@ AUDIO_EXT = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".m4a")
 JUDGED = ("clipped", "highlight_rolloff", "noise_luma", "noise_chroma_ratio",
           "acutance", "vignette", "chroma_fringe", "black_point",
           "white_point", "contrast", "saturation", "mid_grey")
+
+
+# The first bytes of a file, which are evidence, against its extension and
+# its server's content type, which are claims.
+_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", ".png"),
+    (b"\xff\xd8\xff", ".jpg"),
+    (b"GIF87a", ".gif"),
+    (b"GIF89a", ".gif"),
+    (b"BM", ".bmp"),
+    (b"II*\x00", ".tif"),
+    (b"MM\x00*", ".tif"),
+    (b"\x1a\x45\xdf\xa3", ".mkv"),      # also .webm
+)
+
+
+def sniff(blob: bytes):
+    """What this actually is, from its bytes. None if not readable media."""
+    for magic, ext in _MAGIC:
+        if blob.startswith(magic):
+            return ext
+    if blob[:4] == b"RIFF" and blob[8:12] in (b"WEBP", b"AVI "):
+        return ".webp" if blob[8:12] == b"WEBP" else ".avi"
+    if blob[4:8] == b"ftyp":
+        brand = blob[8:12]
+        if brand.startswith(b"qt"):
+            return ".mov"
+        return ".mp4"
+    return None
 
 
 def kind_of(path) -> str:
@@ -192,6 +222,199 @@ class Library:
                     failed.append((full, f"{type(exc).__name__}: {exc}"))
         self.failed = failed
         return added
+
+    # -- fetching ------------------------------------------------------
+    def fetch(self, url, name=None, tags=(), count=12, deep=False,
+              timeout=30, max_bytes=64 * 1024 * 1024, licence="unknown",
+              credit="") -> Reference:
+        """Download one image or video into the library and measure it.
+
+        This is the half of "point the tool at examples" that `add` does
+        not cover: `add` indexes a file already on the machine, `fetch`
+        goes and gets one. Everything after the download is the same
+        path, so a fetched reference behaves exactly like a local one.
+
+        Four things it insists on, and each is there for a reason.
+
+        **It checks the bytes, not the label.** A server's content type
+        and a URL's extension are both claims. The first bytes of the
+        file are evidence, so the sniff decides what this is and a file
+        that is not an image or a video is deleted rather than indexed.
+
+        **It stays in its own directory.** Downloads land in
+        `{root}/downloads/`, never beside anything the project runs, and
+        the name comes from the digest rather than from the URL -- a
+        remote server does not get to choose a path on this disk.
+
+        **It records where the file came from.** `source`, `fetched`,
+        `sha256`, `bytes`, `licence` and `credit` go into the reference's
+        provenance. Problem 5 of PROBLEM.md is that an index of other
+        people's pictures is a licensing question wearing a technical
+        hat; the least this can do is never lose the answer. `licence`
+        defaults to "unknown" because that is usually the truth, and a
+        truthful default is more useful than a flattering one.
+
+        **It sends nothing about you.** A generic user agent, no
+        cookies, no referer.
+        """
+        import hashlib
+        import urllib.request
+
+        u = str(url)
+        scheme = urllib.parse.urlparse(u).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"only http and https are fetched, not {scheme!r}")
+
+        req = urllib.request.Request(u, headers={
+            "User-Agent": "skarla-library/1.0",
+            "Accept": "image/*,video/*;q=0.9,*/*;q=0.1"})
+        chunks, total = [], 0
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            got = urllib.parse.urlparse(resp.geturl()).scheme.lower()
+            if got not in ("http", "https"):
+                raise ValueError(f"refused a redirect to {got!r}")
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+            while True:
+                b = resp.read(1 << 16)
+                if not b:
+                    break
+                total += len(b)
+                if total > int(max_bytes):
+                    raise ValueError(
+                        f"{u} is over the {int(max_bytes)/1e6:.0f} MB cap")
+                chunks.append(b)
+        blob = b"".join(chunks)
+        if not blob:
+            raise ValueError(f"{u} returned nothing")
+
+        ext = sniff(blob)
+        if ext is None:
+            raise ValueError(
+                f"{u} is not an image or video this can read "
+                f"(server said {ctype or 'nothing'}, first bytes "
+                f"{blob[:8].hex()})")
+
+        digest = hashlib.sha256(blob).hexdigest()
+        folder = os.path.join(self.root, "downloads")
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, f"{digest[:16]}{ext}")
+        if not os.path.exists(dest):
+            with open(dest, "wb") as fh:
+                fh.write(blob)
+        try:
+            r = self.add(dest, name=name, tags=tags, count=count, deep=deep)
+        except Exception:
+            if os.path.exists(dest):
+                os.remove(dest)
+            raise
+        r.extra["provenance"] = {"source": u, "fetched": time.time(),
+                                 "sha256": digest, "bytes": total,
+                                 "content_type": ctype,
+                                 "licence": str(licence),
+                                 "credit": str(credit)}
+        self.save()
+        return r
+
+    def fetch_many(self, urls, tags=(), on_error="collect", **kw) -> dict:
+        """Fetch several. Returns {"got": [...], "failed": {url: reason}}.
+
+        One bad URL in twenty should not lose the other nineteen, so
+        failures are collected by default rather than raised.
+        """
+        got, failed = [], {}
+        for u in urls:
+            try:
+                got.append(self.fetch(u, tags=tags, **kw))
+            except Exception as e:
+                if on_error == "raise":
+                    raise
+                failed[str(u)] = f"{type(e).__name__}: {e}"
+        return {"got": got, "failed": failed}
+
+    def provenance(self, tag=None) -> str:
+        """Where every reference came from, as a block you can paste.
+
+        A library built partly from downloads needs to be able to answer
+        "whose pictures are these?" without anyone reading the JSON.
+        """
+        lines = []
+        for r in self.all(tag=tag):
+            p = (r.extra or {}).get("provenance")
+            if p:
+                when = time.strftime("%Y-%m-%d", time.localtime(p["fetched"]))
+                lines.append(f"{r.name}  <- {p['source']}  ({when}, "
+                             f"licence {p['licence']}"
+                             + (f", {p['credit']}" if p.get("credit") else "")
+                             + ")")
+            else:
+                lines.append(f"{r.name}  <- local file {r.path}")
+        return "\n".join(lines) if lines else "nothing in this library"
+
+    # -- using it as a prior -------------------------------------------
+    def frames(self, tag=None, per_video=12, scale=1.0, limit=0) -> list:
+        """Every reference as pixels: images as themselves, videos sampled.
+
+        This is the bridge from "a library of measurements" to "a bank of
+        patches". `aggregate` reads the references as a few dozen numbers
+        to aim a grade at; this reads them as the pixels retrieval
+        actually draws from.
+        """
+        import numpy as _np
+        from PIL import Image as _Im
+        out = []
+        for r in self.all(tag=tag):
+            try:
+                if r.kind == "image":
+                    im = _Im.open(r.path).convert("RGB")
+                    if scale != 1.0:
+                        im = im.resize((max(1, int(im.width * scale)),
+                                        max(1, int(im.height * scale))),
+                                       _Im.LANCZOS)
+                    out.append(_np.asarray(im, _np.float32) / 255.0)
+                elif r.kind == "video":
+                    from .ingest import decode
+                    for fr in decode(r.path, count=int(per_video),
+                                     scale=scale)["frames"]:
+                        a = _np.asarray(fr, _np.float32)
+                        out.append(a / 255.0 if a.max() > 1.5 else a)
+            except Exception:
+                continue
+            if limit and len(out) >= int(limit):
+                return out[:int(limit)]
+        return out
+
+    def prior(self, tag=None, patch=12, dim=32, per_video=12, scale=1.0,
+              limit=0, seed=0):
+        """Build everything retrieval needs from this library, in one call.
+
+        Returns a dict with `bank` (the patch index PatchMatch searches),
+        `model` (the natural-scene reference `nss.distance` scores
+        against), `mtf` (the lens roll-off these references have, which
+        `spectrum` applies to a render before retrieval) and `frames`.
+
+        **What this does and does not teach.** It teaches *appearance*:
+        the grain, the roll-off, the local statistics, and a vocabulary
+        of real patches to draw surfaces from. It does not teach
+        *structure* -- a bank of photographs of a person carries no
+        notion that a leg attaches at a hip, because a patch is a square
+        of pixels and knows nothing outside itself. Structure comes from
+        elsewhere in this toolkit: `motion.read_motion` lifts real joint
+        angles out of reference footage, and `puppet` rigs an actual
+        photograph so the thing being animated is a real body to begin
+        with. Use all three together and the reference material is doing
+        all the work it can.
+        """
+        from . import nnf, nss, spectrum
+        fr = self.frames(tag=tag, per_video=per_video, scale=scale, limit=limit)
+        if not fr:
+            raise ValueError(f"no usable pixels in this library"
+                             + (f" under tag {tag!r}" if tag else ""))
+        return {"frames": fr,
+                "bank": nnf.Bank.build(fr, patch=patch, dim=dim, seed=seed),
+                "model": nss.fit(fr),
+                "mtf_of": lambda img: spectrum.fit([img], fr),
+                "octave": spectrum.octave_of(fr),
+                "n": len(fr)}
 
     def remove(self, name):
         self.refs.pop(name, None)

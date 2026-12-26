@@ -46,7 +46,22 @@ def handle(msg: dict):
                 "and catch most mistakes; scene_sheet costs a vision call, so use it "
                 "to judge craft, not to find bugs. To work from existing footage, run "
                 "ingest_video, then scaffold_from_profile, then iterate with "
-                "compare_scene until the score is high."),
+                "compare_scene until the score is high.\n\n"
+                "LOOK IT UP BEFORE YOU BUILD IT. When a prompt names something "
+                "you do not already have numbers for -- a boy, a football, a "
+                "goalpost, a species, a vehicle, a place -- do not guess its "
+                "shape, colour or proportions from memory. Call concept_known "
+                "to see what is already learned, then concept_brief(term) for "
+                "anything missing: it searches licensed image sources, measures "
+                "real references, and returns a palette, a spectral roll-off, a "
+                "subject layout and, for anything with a body, bone-length "
+                "ratios measured from real bodies by pose detection. Build to "
+                "those numbers. A rig built from a learned brief has correct "
+                "proportions; a rig built from a guess does not, and that is "
+                "the single most common reason a generated figure reads as "
+                "wrong. The brief is appearance, layout and proportion only -- "
+                "it carries no semantics and no mesh, so it narrows the search "
+                "space rather than doing the work."),
         })
 
     if method in ("notifications/initialized", "initialized", "notifications/cancelled"):

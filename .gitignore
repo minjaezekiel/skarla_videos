@@ -9,3 +9,8 @@ __pycache__/
 # makes it; without it the pure-Python renderer runs unchanged.
 rust/target/
 skarla/_lib/
+
+# Downloaded references and learned concepts: fetched on demand, and the
+# images belong to their creators under their own licences, not to this
+# repository. `concept.acquire` rebuilds any of it.
+references/

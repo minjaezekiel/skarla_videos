@@ -47,7 +47,8 @@ st.light(direction=(0, 1, 0)); st.add(T.plane(6, 6, 1, 1), T.Material(double_sid
 check("double_sided plane visible from below", np.isfinite(T.render(st, 60, 60, ss=1)[1]).any())
 
 orig = T._shade; seen = []
-T._shade = lambda s, m, p, n, v: (seen.append((n * v).sum(1)), orig(s, m, p, n, v))[1]
+T._shade = lambda s, m, p, n, v, **kw: (seen.append((n * v).sum(1)),
+                                        orig(s, m, p, n, v, **kw))[1]
 st = T.Stage(camera=T.Camera(position=(3, 2, 4), target=(0, 0, 0)))
 st.light(direction=(-.5, -.9, -.4)); st.add(T.uv_sphere(1, 32, 16), T.Material())
 T.render(st, 100, 100, ss=1); T._shade = orig

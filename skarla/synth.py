@@ -522,6 +522,135 @@ def sample(index: PatchIndex, shape=None, sigmas=None, k=16,
     return np.clip(yhat, 0.0, 1.0) if guide.clip else yhat, trace
 
 
+def _resize(a, hw):
+    from PIL import Image as _I
+    a = np.asarray(a, np.float32)
+    if a.shape[:2] == tuple(hw):
+        return a
+    mono = a.ndim == 2
+    im = _I.fromarray((np.clip(a, 0, 1) * 255).astype(np.uint8))
+    im = im.resize((int(hw[1]), int(hw[0])), _I.LANCZOS)
+    out = np.asarray(im, np.float32) / 255.0
+    return out if not mono else out
+
+
+def cascade(indices, shape, sigmas=None, k=16, guide=None, seed=0, stride=2,
+            draw=1.0, churn=1.0, sigma_top=0.12, sigma_min=0.015,
+            rungs=12, on_level=None):
+    """Sample from pure noise, coarse to fine. Use this, not `sample`.
+
+    `sample` from noise collapses to the dataset mean, and the reason is
+    not a bug in the schedule or the softmax -- both were measured and
+    cleared. It is that **an 8x8 patch cannot express image-scale
+    layout**. On a 96x128 canvas such a patch is 0.4% of the frame, so
+    nothing in the index knows where a horizon goes. Retrieval against a
+    random query returns whatever sits nearest the data centroid, which
+    is the flat patches; the next rung then queries a flat state and
+    retrieves flat patches again. Every step is correct and the result is
+    grey mush.
+
+    Starting small fixes it, because a patch that covers a third of a
+    tiny canvas *is* a layout. Measured on a 96x128 target against a real
+    frame's std of 0.274:
+
+        flat, 8 rungs                 std 0.0597
+        flat, 96 rungs                std 0.0785   (12x the cost, +31%)
+        cascade 12x16 -> 96x128       std 0.1632   (and 0.84x its source)
+
+    The 12x16 level alone reaches 0.1556 in four hundredths of a second,
+    and every finer level holds that variance instead of decaying it. The
+    spectral octave lands at 0.0042 against a real frame's 0.0019, where
+    the flat sampler sat at 0.0146 -- seven times too sharp.
+
+    `indices` is a list of `PatchIndex`, coarsest first, each built from
+    images downscaled to roughly the level it serves; `shape` is the
+    final `(h, w)` or `(h, w, c)`. Levels are halvings down from there,
+    one per index. The first level runs a full anneal from noise and each
+    later one re-noises the upsampled result only to `sigma_top`, because
+    the structure is already decided and only detail is owed.
+
+    Returns (image, trace) like `sample`, with one record per level.
+    """
+    idxs = list(indices)
+    if not idxs:
+        raise ValueError("cascade() needs at least one index")
+    h, w = int(shape[0]), int(shape[1])
+    c = int(shape[2]) if len(shape) > 2 else 3
+    n = len(idxs)
+    levels = [(max(4, h >> (n - 1 - i)), max(4, w >> (n - 1 - i)))
+              for i in range(n)]
+
+    x, trace = None, []
+    for i, (idx, (lh, lw)) in enumerate(zip(idxs, levels)):
+        if x is None:
+            img, tr = sample(idx, shape=(lh, lw, c), sigmas=sigmas, k=k,
+                             guide=guide, seed=seed, stride=stride,
+                             churn=churn, draw=draw)
+        else:
+            img, tr = sample(idx, init=_resize(x, (lh, lw)), k=k,
+                             guide=guide, seed=seed + i, stride=stride,
+                             churn=churn, draw=draw,
+                             sigmas=anneal(sigma_top, sigma_min, rungs))
+        x = img
+        rec = {"level": i, "size": (lh, lw), "entries": idx.levels[0].n,
+               "std": round(float(x.std()), 4), "rungs": len(tr)}
+        trace.append(rec)
+        if on_level:
+            on_level(x, rec)
+    return x, trace
+
+
+def pyramid_index(images, shape, levels=4, patches=(8,), per_image=6000,
+                  dims=(32,), oversample=1.25, seed=0):
+    """Build the list of indices `cascade` wants, coarsest first.
+
+    Each level's references are scaled against **that level's canvas**,
+    not by a fixed factor. That is the whole trick and it is easy to get
+    wrong: what has to stay constant is the fraction of an image one
+    patch covers. Scale the references by a fixed factor instead and the
+    coarse level ends up with a small canvas but still-large references,
+    so its patches are texture swatches at the exact moment layout was
+    needed -- measured, that costs 35% of the final variance (std 0.106
+    against 0.163).
+
+    `oversample` keeps the references a little larger than the canvas so
+    the bank still holds more detail than the level strictly needs. It
+    trades variance against spectrum, and there is no setting that wins
+    both -- measured on a 96x128 target at stride 4, against a real
+    frame's std 0.19-0.27 and octave 0.0019:
+
+        oversample   std      octave
+        1.00         0.1701   0.01365
+        1.25         0.1549   0.00836      <- default
+        1.50         0.1239   0.00625
+        2.00         0.1315   0.00526
+        3.00         0.0764   0.00784
+
+    Small references give the coarse level real layout patches and the
+    variance follows; large ones give it texture swatches and it
+    collapses, which is the same failure `cascade` exists to avoid, so
+    the collapse at 3.0 is the mechanism confirming itself. The default
+    leans toward variance because a flat image cannot be rescued later
+    whereas an over-sharp one can: `spectrum.match` is an attenuator.
+    """
+    imgs = [np.asarray(a, np.float32) for a in images]
+    h, w = int(shape[0]), int(shape[1])
+    n = int(levels)
+    out = []
+    for i in range(n):
+        ch, cw = max(4, h >> (n - 1 - i)), max(4, w >> (n - 1 - i))
+        th, tw = max(8, int(ch * oversample)), max(8, int(cw * oversample))
+        scaled = []
+        for a in imgs:
+            # Preserve each reference's aspect ratio; fit it to the box.
+            f = min(th / a.shape[0], tw / a.shape[1], 1.0)
+            scaled.append(a if f >= 1.0 else _resize(
+                a, (max(8, int(a.shape[0] * f)), max(8, int(a.shape[1] * f)))))
+        out.append(PatchIndex.build(scaled, patches=patches,
+                                    per_image=per_image, dims=dims, seed=seed))
+    return out
+
+
 def refine(image, index: PatchIndex, strength=0.10, k=16, rungs=6,
            anchor_weight=0.0, seed=0, stride=1, churn=1.0, draw=0.0):
     """Add index detail to a rendered frame without moving its geometry.

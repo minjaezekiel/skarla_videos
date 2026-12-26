@@ -583,6 +583,74 @@ a range in real units and a line of documentation — so a material can be
 *fitted to a reference photograph* by the same solver. See
 [MATERIALS.md](MATERIALS.md).
 
+## Reflections, beams and ten thousand blades of grass
+
+Three things a renderer needs before a wet night scene is even arguable, and
+the engine now has all three.
+
+**Planar reflections.** The camera is mirrored through the reflector plane and
+the scene rendered again, so a wet pitch reflects the goalposts rather than
+only the sky. Weighted by Schlick Fresnel, which is what makes it read as
+water: measured across a floor, added radiance rises 0.0276 → 0.1158 from
+steep to grazing. Geometry behind the mirror is clipped away exactly — adding
+an emissive box below the plane changes the image by 0.00000.
+
+**Volumetric light.** Ray-marched single scattering against the shadow map
+that was already there, so air *behind* a body in a floodlight goes dark.
+Henyey–Greenstein is what turns a glow into a beam; as `g` runs 0 → 0.85 the
+beam peak goes 2.47 → 35.27 and its contrast 2.01 → 15.61.
+
+**Procedural instancing.** One mesh, N matrices, a single batched transform:
+4000 grass blades in 0.34 s, 2.6× the looped route and bit-identical to it.
+`scatter` uses a jittered grid because uniform random clumps, and
+`scatter_on` samples a mesh weighted by triangle area so grass follows
+terrain.
+
+```python
+stage.set_reflector(normal=(0, 1, 0), offset=0.0, f0=0.03)
+stage.set_volume(density=0.05, g=0.8, steps=32)
+stage.add_instances(blade, three.scatter_on(pitch, 20000, slope_max=30))
+```
+
+Each is opt-in and costs nothing when unset. See [RENDER.md](RENDER.md),
+including the two places the design spec turned out to be wrong when measured.
+
+## Looking a thing up before building it
+
+A patch index knows texture and nothing else. It has no notion that a leg
+attaches at a hip, so a figure built from one has guessed proportions — the
+most common reason a generated body reads as wrong.
+
+`concept.py` closes that. Give it a word and it searches licensed image
+sources, downloads references, and measures them:
+
+```python
+from skarla import concept
+print(concept.brief("boy running"))
+```
+
+Palette, spectral roll-off, where the subject sits in frame, and — for
+anything with a body — bone lengths recovered by pose detection and
+normalised by stature. Nothing in this repository contains a table of human
+proportions; these came off photographs the tool found itself, and they land
+within ~10% of published anthropometry:
+
+| bone | measured | textbook |
+|---|---|---|
+| thigh | 0.578 | ~0.52 |
+| shin | 0.603 | ~0.52 |
+| upperarm | 0.389 | ~0.37 |
+| forearm | 0.359 | ~0.33 |
+
+Getting there needed one non-obvious correction. Measured limbs are
+*projected*, and projection can only shorten a bone, never lengthen one — so
+the short samples are the corrupted ones. Pooling left with right and taking
+an upper quantile turned a right forearm of 0.184 against a left of 0.365 into
+one honest 0.359.
+
+Every reference keeps its licence, creator and landing page, and `credits()`
+prints the attribution block. See [CONCEPT.md](CONCEPT.md).
+
 ## Putting two images together without saying so
 
 A composite gives itself away at the edge. `key.py` pulls the matte, recovers

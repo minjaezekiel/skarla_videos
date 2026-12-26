@@ -252,6 +252,7 @@ class Material:
     surface: object = None                # fn(p_world (K,3), n (K,3)) -> materials.Surface
     ambient: float = 1.0
     double_sided: bool = False
+    reflective: bool = False              # sample the planar reflection buffer
 
     def base(self) -> np.ndarray:
         return np.asarray(_c.parse(self.color)[:3], np.float32) / 255.0
@@ -307,6 +308,71 @@ class Object3D:
 
 
 @dataclass
+class Reflector:
+    """A mirror plane: `dot(normal, p) + offset == 0`.
+
+    A wet pitch, a polished floor, still water. The renderer's existing
+    environment term reflects the *sky* along the mirror direction, which
+    is most of what a car roof shows and almost none of what a wet ground
+    shows. This reflects the scene.
+    """
+    normal: tuple = (0, 1, 0)
+    offset: float = 0.0
+    scale: float = 0.5           # render the reflection at this fraction of res
+    blur: float = 1.0            # multiplies the roughness-driven blur radius
+    f0: float = 0.03             # Fresnel at normal incidence; ~0.02-0.04 water
+    strength: float = 1.0        # final multiplier, for taste
+
+    def plane(self):
+        n = normalize(np.asarray(self.normal, np.float32))
+        return n, float(self.offset)
+
+
+@dataclass
+class Volume:
+    """Participating medium: rain, mist, dust in a floodlight beam."""
+    density: float = 0.02        # scattering coefficient, per world unit
+    g: float = 0.76              # Henyey-Greenstein anisotropy, 0 = isotropic
+    steps: int = 32
+    scale: float = 0.5           # march at this fraction of resolution
+    max_distance: float = 80.0
+    color: tuple | str = "#ffffff"
+    jitter: bool = True          # dither step offsets; off = visible banding
+
+
+@dataclass
+class Instances:
+    """One mesh drawn N times, transformed in a single batched operation.
+
+    `stage.add` costs a Python dispatch and a separate transform per
+    object, which is fine for sixty and ruinous for six thousand. This
+    transforms all N at once and hands the rasteriser one draw unit.
+
+    Per-instance tint is quantised into `tint_buckets` groups rather than
+    carried per vertex, because the rasteriser interpolates positions and
+    normals but has no vertex-colour channel. Eight buckets is enough that
+    a field of grass stops looking like wallpaper, and it costs eight draw
+    units instead of six thousand.
+    """
+    mesh: "Mesh"
+    matrices: np.ndarray                      # (N, 4, 4)
+    material: "Material" = field(default_factory=lambda: Material())
+    tint: np.ndarray = None                   # (N, 3) in 0..1, optional
+    tint_buckets: int = 8
+    cull: bool = True
+    _built: list = field(default=None, repr=False)
+
+    def __post_init__(self):
+        self.matrices = np.asarray(self.matrices, np.float32).reshape(-1, 4, 4)
+        if self.tint is not None:
+            self.tint = np.asarray(self.tint, np.float32).reshape(-1, 3)
+
+    @property
+    def n(self) -> int:
+        return len(self.matrices)
+
+
+@dataclass
 class Stage:
     camera: Camera = field(default_factory=Camera)
     objects: list = field(default_factory=list)
@@ -317,7 +383,12 @@ class Stage:
     background: tuple | str | None = None
     fog: tuple | None = None               # (color, start, end)
     sky: dict | None = None                # {"top","horizon","sun","sun_size","ground"}
+    reflector: "Reflector | None" = None   # planar mirror; None = no extra pass
+    volume: "Volume | None" = None         # participating medium; None = none
+    instances: list = field(default_factory=list)
     _shadow_maps: list = field(default_factory=list, repr=False)
+    _refl: object = field(default=None, repr=False)     # (buf, W, H) or None
+    _in_reflection: bool = field(default=False, repr=False)
 
     def set_sky(self, top="#2a4a7a", horizon="#cfd8e8", sun=None, sun_size=3.0,
                 ground="#1a1510", sun_color="#fff2d0"):
@@ -333,6 +404,204 @@ class Stage:
 
     def light(self, **kw):
         l = Light(**kw); self.lights.append(l); return l
+
+    def add_instances(self, mesh, matrices, material=None, **kw) -> "Instances":
+        """Draw one mesh many times in a single batched transform."""
+        g = Instances(mesh, matrices, material or Material(**kw)
+                      if (material is not None or kw) else Material())
+        self.instances.append(g)
+        return g
+
+    def set_reflector(self, normal=(0, 1, 0), offset=0.0, **kw) -> "Reflector":
+        """Make a plane reflect the scene. Materials opt in with `reflective`."""
+        self.reflector = Reflector(normal=normal, offset=offset, **kw)
+        return self.reflector
+
+    def set_volume(self, **kw) -> "Volume":
+        """Fill the scene with a scattering medium the lights shine through."""
+        self.volume = Volume(**kw)
+        return self.volume
+
+    def draw_units(self) -> list:
+        """Every object the rasteriser must draw, instance groups expanded.
+
+        An instance group becomes a handful of ordinary `Object3D`s -- one
+        per tint bucket -- each holding a mesh that is already the whole
+        batch welded together. The rasteriser therefore needs to know
+        nothing about instancing: it sees a short list of big meshes
+        instead of a long list of small ones, which is the entire point.
+        """
+        units = list(self.objects)
+        for g in self.instances:
+            units.extend(_bake_instances(g))
+        return units
+
+
+# ---- instancing -------------------------------------------------------------
+def _bake_one(mesh, mats, material):
+    """Weld N transformed copies of `mesh` into a single Object3D."""
+    V = np.asarray(mesh.verts, np.float32)
+    N = np.asarray(mesh.normals, np.float32)
+    F = np.asarray(mesh.faces, np.int64)
+    n, v = len(mats), len(V)
+    # One einsum for every vertex of every instance, instead of N calls.
+    vh = np.concatenate([V, np.ones((v, 1), np.float32)], 1)
+    vw = np.einsum("nij,vj->nvi", mats, vh)[:, :, :3]
+    nw = np.einsum("nij,vj->nvi", mats[:, :3, :3], N)
+    nw = nw / np.maximum(np.linalg.norm(nw, axis=2, keepdims=True), 1e-9)
+    faces = (F[None, :, :] + (np.arange(n) * v)[:, None, None]).reshape(-1, 3)
+    m = Mesh(vw.reshape(-1, 3).astype(np.float32),
+             faces.astype(np.int64),
+             nw.reshape(-1, 3).astype(np.float32))
+    return Object3D(m, material, identity())
+
+
+def _bake_instances(g: "Instances") -> list:
+    if g._built is not None:
+        return g._built
+    if g.n == 0:
+        g._built = []
+        return g._built
+    if g.tint is None:
+        g._built = [_bake_one(g.mesh, g.matrices, g.material)]
+        return g._built
+    # Quantise the tints, then one welded mesh per bucket. The rasteriser
+    # has no vertex-colour channel, so variation has to arrive as a small
+    # number of materials rather than as per-instance data.
+    k = max(1, int(g.tint_buckets))
+    q = np.clip((g.tint * k).astype(np.int32), 0, k - 1)
+    key = (q[:, 0] * k + q[:, 1]) * k + q[:, 2]
+    out = []
+    for u in np.unique(key):
+        sel = key == u
+        mat = _replace_color(g.material, g.tint[sel].mean(0))
+        out.append(_bake_one(g.mesh, g.matrices[sel], mat))
+    g._built = out
+    return out
+
+
+def _replace_color(mat, rgb):
+    from dataclasses import replace as _r
+    return _r(mat, color=tuple(float(np.clip(c, 0, 1)) * 255 for c in rgb))
+
+
+def scatter(n, width, depth, seed=0, y=0.0, jitter=0.85,
+            scale=(1.0, 1.0), yaw="random", centre=(0.0, 0.0)):
+    """Instance matrices on a rectangle: a jittered grid, not uniform random.
+
+    Uniform random points clump, and clumping in a grass field reads as
+    bald patches. A jittered grid costs one more line and does not.
+    """
+    rng = np.random.default_rng(seed)
+    cols = max(1, int(round(math.sqrt(max(1, n) * width / max(depth, 1e-6)))))
+    rows = max(1, int(math.ceil(max(1, n) / cols)))
+    gx, gz = np.meshgrid((np.arange(cols) + 0.5) / cols,
+                         (np.arange(rows) + 0.5) / rows, indexing="xy")
+    p = np.stack([gx.ravel(), gz.ravel()], 1)[:n]
+    p += (rng.random(p.shape) - 0.5) * jitter * np.array(
+        [1.0 / cols, 1.0 / rows], np.float32)
+    x = (p[:, 0] - 0.5) * width + centre[0]
+    z = (p[:, 1] - 0.5) * depth + centre[1]
+    s = rng.uniform(scale[0], scale[1], len(x)).astype(np.float32)
+    a = (rng.random(len(x)) * 360.0 if yaw == "random"
+         else np.full(len(x), float(yaw or 0.0)))
+    M = np.zeros((len(x), 4, 4), np.float32)
+    ca, sa = np.cos(np.radians(a)), np.sin(np.radians(a))
+    M[:, 0, 0] = ca * s; M[:, 0, 2] = sa * s
+    M[:, 1, 1] = s
+    M[:, 2, 0] = -sa * s; M[:, 2, 2] = ca * s
+    M[:, 0, 3] = x; M[:, 1, 3] = y; M[:, 2, 3] = z; M[:, 3, 3] = 1.0
+    return M
+
+
+def scatter_on(mesh, n, seed=0, scale=(1.0, 1.0), yaw="random",
+               slope_max=None, lift=0.0):
+    """Instance matrices on an arbitrary mesh, area-weighted.
+
+    Sampling triangles uniformly would crowd the small ones. Weighting by
+    area is five lines and is the difference between grass that follows
+    terrain and grass that pools wherever the mesh happens to be dense.
+    """
+    rng = np.random.default_rng(seed)
+    V = np.asarray(mesh.verts, np.float32)
+    F = np.asarray(mesh.faces, np.int64)
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    cr = np.cross(b - a, c - a)
+    area = 0.5 * np.linalg.norm(cr, axis=1)
+    nrm = cr / np.maximum(np.linalg.norm(cr, axis=1, keepdims=True), 1e-9)
+    ok = np.ones(len(F), bool)
+    if slope_max is not None:
+        ok = nrm[:, 1] >= math.cos(math.radians(float(slope_max)))
+    w = area * ok
+    tot = w.sum()
+    if tot <= 0:
+        return np.zeros((0, 4, 4), np.float32)
+    tri = rng.choice(len(F), int(n), p=w / tot)
+    u = rng.random((int(n), 1)).astype(np.float32)
+    v = rng.random((int(n), 1)).astype(np.float32)
+    flip = (u + v) > 1.0
+    u = np.where(flip, 1.0 - u, u)
+    v = np.where(flip, 1.0 - v, v)
+    P = a[tri] + u * (b[tri] - a[tri]) + v * (c[tri] - a[tri])
+    P[:, 1] += float(lift)
+    s = rng.uniform(scale[0], scale[1], int(n)).astype(np.float32)
+    ang = (rng.random(int(n)) * 360.0 if yaw == "random"
+           else np.full(int(n), float(yaw or 0.0)))
+    M = np.zeros((int(n), 4, 4), np.float32)
+    ca_, sa_ = np.cos(np.radians(ang)), np.sin(np.radians(ang))
+    M[:, 0, 0] = ca_ * s; M[:, 0, 2] = sa_ * s
+    M[:, 1, 1] = s
+    M[:, 2, 0] = -sa_ * s; M[:, 2, 2] = ca_ * s
+    M[:, 0, 3] = P[:, 0]; M[:, 1, 3] = P[:, 1]; M[:, 2, 3] = P[:, 2]
+    M[:, 3, 3] = 1.0
+    return M
+
+
+# ---- planar reflection ------------------------------------------------------
+def mirror_matrix(normal, offset):
+    """Reflect world space through the plane dot(n, p) + offset == 0."""
+    n = normalize(np.asarray(normal, np.float32))
+    M = np.eye(4, dtype=np.float32)
+    M[:3, :3] -= 2.0 * np.outer(n, n)
+    M[:3, 3] = -2.0 * float(offset) * n
+    return M
+
+
+def _clip_above(tri, nrm, plane_n, plane_d, eps=1e-6):
+    """Clip one world-space triangle to the half-space dot(n,p)+d >= 0.
+
+    Without this, geometry *behind* the mirror is reflected into view and
+    a goalpost appears to float under the grass. Returns a list of
+    (verts, normals) pairs: none, one, or two triangles.
+    """
+    s = tri @ plane_n + plane_d
+    keep = s >= -eps
+    if keep.all():
+        return [(tri, nrm)]
+    if not keep.any():
+        return []
+    inside = [i for i in range(3) if keep[i]]
+    outside = [i for i in range(3) if not keep[i]]
+
+    def cut(i, j):
+        t = s[i] / (s[i] - s[j])
+        return (tri[i] + t * (tri[j] - tri[i]),
+                normalize(nrm[i] + t * (nrm[j] - nrm[i])))
+
+    if len(inside) == 1:
+        i = inside[0]
+        p1, n1 = cut(i, outside[0])
+        p2, n2 = cut(i, outside[1])
+        return [(np.array([tri[i], p1, p2], np.float32),
+                 np.array([nrm[i], n1, n2], np.float32))]
+    i, j = inside
+    k = outside[0]
+    p1, n1 = cut(i, k)
+    p2, n2 = cut(j, k)
+    return [(np.array([tri[i], tri[j], p1], np.float32),
+             np.array([nrm[i], nrm[j], n1], np.float32)),
+            (np.array([tri[j], p2, p1], np.float32),
+             np.array([nrm[j], n2, n1], np.float32))]
 
 
 # ---- the rasteriser ---------------------------------------------------------
@@ -388,10 +657,42 @@ def _mat_key(mat):
     return (str(mat.color), float(mat.specular), float(mat.shininess),
             float(mat.rim), str(mat.rim_color), float(mat.emissive),
             int(mat.toon), float(mat.ambient), bool(mat.double_sided),
-            id(mat.texture), id(mat.surface))
+            bool(mat.reflective), id(mat.texture), id(mat.surface))
 
 
-def _shade(stage, mat, p_world, n, view_dir):
+def _blur_for(stage, rbuf, mat, rough):
+    """Blur the reflection buffer by how rough the reflector is.
+
+    A rough surface scatters, so its reflection is soft; a wet sheet of
+    water is nearly sharp. One separable box blur per distinct radius,
+    cached on the stage for the frame, because every pixel of one
+    material shares a radius and blurring per pixel would be absurd.
+    """
+    r = float(np.median(rough)) * float(stage.reflector.blur)
+    rad = int(round(r * 10.0))
+    if rad < 1:
+        return rbuf
+    cache = getattr(stage, "_refl_blur", None)
+    if cache is None:
+        cache = stage._refl_blur = {}
+    hit = cache.get(rad)
+    if hit is not None:
+        return hit
+    a = np.asarray(rbuf, np.float32)
+    k = 2 * rad + 1
+    for ax in (0, 1):
+        pad = np.pad(a, [(rad, rad) if i == ax else (0, 0)
+                         for i in range(a.ndim)], mode="edge")
+        z = np.zeros_like(np.take(pad, [0], axis=ax))
+        c = np.concatenate([z, np.cumsum(pad, axis=ax)], axis=ax)
+        lo = np.take(c, np.arange(0, a.shape[ax]), axis=ax)
+        hi = np.take(c, np.arange(k, a.shape[ax] + k), axis=ax)
+        a = (hi - lo) / float(k)
+    cache[rad] = a
+    return a
+
+
+def _shade(stage, mat, p_world, n, view_dir, screen=None):
     """Per-pixel shading for a batch of K surface points. Returns (K,3) linear RGB."""
     base = mat.base()[None, :]
     if mat.texture is not None:
@@ -404,6 +705,12 @@ def _shade(stage, mat, p_world, n, view_dir):
     # become their defaults rather than the whole story. A material without
     # a surface takes the path below exactly as it always did.
     shin, spec_amt, spec_tint, diffuse = mat.shininess, mat.specular, 1.0, 1.0
+    # A material without a `surface` still needs a roughness if it is
+    # reflective: invert the roughness-to-exponent mapping used below so
+    # the two paths agree about what 'polished' means.
+    rough = np.full((len(p_world), 1), float(np.clip(
+        1.0 - (math.log2(max(float(mat.shininess), 2.0)) - 1.0) / 10.0,
+        0.02, 1.0)), np.float32)
     if mat.surface is not None:
         surf = mat.surface(p_world, n)
         base = base * np.clip(np.asarray(surf.albedo, np.float32), 0, 1)
@@ -450,6 +757,28 @@ def _shade(stage, mat, p_world, n, view_dir):
         # diffuse surface and the wrong one for a mirror. A mirror reflects
         # radiance, so it reflects whatever the sky actually is.
         out = out + env * spec_tint * f0 * (1.0 - rough * 0.65) * mat.ambient
+
+    if (mat.reflective and screen is not None and stage._refl is not None
+            and not stage._in_reflection):
+        # A planar mirror shows what the mirrored camera saw at the *same*
+        # screen position -- that identity is why this is a second render
+        # rather than a ray trace. Sample it, blur it by roughness, and
+        # weight it by Fresnel.
+        rbuf, rw, rh = stage._refl
+        pix, Wf, Hf = screen
+        py_, px_ = np.divmod(np.asarray(pix), Wf)
+        sx_ = np.clip((px_ * rw) // max(Wf, 1), 0, rw - 1)
+        sy_ = np.clip((py_ * rh) // max(Hf, 1), 0, rh - 1)
+        refl_rgb = _blur_for(stage, rbuf, mat, rough).reshape(-1, 3)[
+            sy_ * rw + sx_]
+        # Schlick. Without the angular term a reflection reads as a decal:
+        # face-on water is barely reflective and grazing water is a mirror,
+        # and a flat blend throws that away.
+        c_ = np.clip((n * view_dir).sum(1, keepdims=True), 0.0, 1.0)
+        rf0 = float(stage.reflector.f0)
+        F = rf0 + (1.0 - rf0) * (1.0 - c_) ** 5
+        F = F * float(stage.reflector.strength) * (1.0 - rough * 0.5)
+        out = out * (1.0 - F) + refl_rgb * F
 
     maps = getattr(stage, "_shadow_maps", None) or [None] * len(stage.lights)
     for li, L in enumerate(stage.lights):
@@ -519,7 +848,7 @@ def render_reference(stage: Stage, width: int, height: int, ss: int = 2):
     eye = np.asarray(stage.camera.position, np.float32)
     inv_view = np.linalg.inv(view)
 
-    for obj in stage.objects:
+    for obj in stage.draw_units():
         mesh, mat, M = obj.mesh, obj.material, obj.matrix
         vw = apply(M, mesh.verts)                       # world
         nw = normalize(apply_dir(M, mesh.normals))
@@ -619,7 +948,7 @@ def _scene_bounds(stage, focus_on_casters=True):
     size -- so a 60x60 floor no longer dictates resolution.
     """
     spans, cents = [], []
-    for o in stage.objects:
+    for o in stage.draw_units():
         v = apply(o.matrix, o.mesh.verts)
         lo, hi = v.min(0), v.max(0)
         spans.append(float(np.linalg.norm(hi - lo)) / 2)
@@ -648,7 +977,7 @@ def _scene_bounds(stage, focus_on_casters=True):
                 break
 
     pts = []
-    for o, k in zip(stage.objects, keep):
+    for o, k in zip(stage.draw_units(), keep):
         if k:
             pts.append(apply(o.matrix, o.mesh.verts))
     allp = np.concatenate(pts) if pts else cents
@@ -676,7 +1005,7 @@ def shadow_pass(stage, light, size=512):
     view = look_at(eye, centre, up)
 
     verts, faces_off, tris = [], 0, []
-    for o in stage.objects:
+    for o in stage.draw_units():
         vw = apply(o.matrix, o.mesh.verts)
         vv = apply(view, vw)
         tris.append(vv[o.mesh.faces])
@@ -812,14 +1141,53 @@ def sky_color(stage, dirs):
 
 
 # ---- vectorised rasteriser --------------------------------------------------
-def _gather(stage, view, near):
+def _gather(stage, view, near, units=None, clip_plane=None):
     """Flatten every object into view-space triangles, near-clipped, with a
     material id per triangle. The clip loop only touches triangles that
-    actually straddle the plane, which is a handful in a typical frame."""
+    actually straddle the plane, which is a handful in a typical frame.
+
+    `clip_plane` is an optional `(normal, offset)` in world space; only
+    the half-space `dot(n,p)+offset >= 0` survives. The reflection pass
+    uses it to drop everything behind the mirror.
+    """
     V, N, MID = [], [], []
-    for mi, obj in enumerate(stage.objects):
+    for mi, obj in enumerate(stage.objects if units is None else units):
         vw = apply(obj.matrix, obj.mesh.verts)
         nw = normalize(apply_dir(obj.matrix, obj.mesh.normals))
+        if clip_plane is not None:
+            pn, pd = clip_plane
+            tw, tnw = vw[obj.mesh.faces], nw[obj.mesh.faces]
+            side = (tw @ pn + pd) >= -1e-6
+            cnt = side.sum(axis=1)
+            whole = cnt == 3
+            cut = (cnt > 0) & (cnt < 3)
+            kv = [tw[whole]] if whole.any() else []
+            kn = [tnw[whole]] if whole.any() else []
+            for t in np.nonzero(cut)[0]:
+                for (p, q) in _clip_above(tw[t], tnw[t], pn, pd):
+                    kv.append(p[None]); kn.append(q[None])
+            if not kv:
+                continue
+            tw = np.concatenate(kv).reshape(-1, 3)
+            tnw = np.concatenate(kn).reshape(-1, 3)
+            vv = apply(view, tw).reshape(-1, 3, 3)
+            tvn = tnw.reshape(-1, 3, 3)
+            behind = (vv[:, :, 2] > -near).sum(axis=1)
+            full = behind == 0
+            if full.any():
+                V.append(vv[full]); N.append(tvn[full])
+                MID.append(np.full(int(full.sum()), mi, np.int32))
+            straddle = (behind > 0) & (behind < 3)
+            if straddle.any():
+                cv, cn = [], []
+                for k in np.nonzero(straddle)[0]:
+                    for (pv, pn_) in _clip_near(vv[k], tvn[k], near):
+                        cv.append(pv); cn.append(pn_)
+                if cv:
+                    V.append(np.array(cv, np.float32))
+                    N.append(np.array(cn, np.float32))
+                    MID.append(np.full(len(cv), mi, np.int32))
+            continue
         vv = apply(view, vw)
         tv, tn = vv[obj.mesh.faces], nw[obj.mesh.faces]
         behind = (tv[:, :, 2] > -near).sum(axis=1)
@@ -842,8 +1210,105 @@ def _gather(stage, view, near):
     return np.concatenate(V), np.concatenate(N), np.concatenate(MID)
 
 
+def hg_phase(cos_theta, g=0.76):
+    """Henyey-Greenstein. `g` 0 is isotropic; 0.6-0.8 is rain and mist.
+
+    This is what makes a beam a beam. Isotropic scattering spreads light
+    evenly and reads as flat fog no matter how the density is tuned; HG
+    concentrates it forward, so looking into a light is bright and looking
+    across it is not.
+    """
+    g = float(np.clip(g, -0.95, 0.95))
+    d = 1.0 + g * g - 2.0 * g * cos_theta
+    return (1.0 - g * g) / (4.0 * np.pi * np.maximum(d, 1e-6) ** 1.5)
+
+
+def volumetric_pass(stage, depth, width, height, camera=None):
+    """Ray-marched single scattering. Returns linear radiance to *add*.
+
+    The occlusion oracle is the shadow map that shadow_pass already built.
+    Nothing in `_shadow_factor` requires its query point to lie on a
+    surface, so handing it a point in mid-air answers the question that
+    makes a beam look solid: is this piece of air lit? That is where the
+    dark wedge behind a body in a floodlight comes from, and it costs no
+    new data structure.
+    """
+    V = stage.volume
+    if V is None or not stage.lights:
+        return np.zeros((height, width, 3), np.float32)
+    cam = camera or stage.camera
+    sc = max(0.05, min(1.0, float(V.scale)))
+    w, h = max(4, int(width * sc)), max(4, int(height * sc))
+
+    d = np.asarray(depth, np.float32)
+    if d.shape != (h, w):
+        yi = np.clip((np.arange(h) * d.shape[0]) // h, 0, d.shape[0] - 1)
+        xi = np.clip((np.arange(w) * d.shape[1]) // w, 0, d.shape[1] - 1)
+        d = d[yi][:, xi]
+    d = np.where(np.isfinite(d), d, V.max_distance)
+    far = np.minimum(d.ravel(), float(V.max_distance))
+
+    aspect = w / h
+    fl = 1.0 / math.tan(math.radians(cam.fov) / 2)
+    inv_view = np.linalg.inv(cam.view())
+    eye = np.asarray(cam.position, np.float32)
+    py_, px_ = np.divmod(np.arange(h * w), w)
+    ndx = ((px_ + 0.5) / w * 2 - 1) * aspect / fl
+    ndy = (1 - (py_ + 0.5) / h * 2) / fl
+    rays = np.stack([ndx, ndy, -np.ones_like(ndx)], 1).astype(np.float32)
+    rays = normalize(apply_dir(inv_view, rays))
+
+    steps = max(1, int(V.steps))
+    # Jittered offsets. Uniform step positions band into visible rings;
+    # a per-pixel dither turns that banding into noise, which the
+    # half-res upsample then smooths away. This single line is the
+    # difference between 32 steps looking clean and looking ringed.
+    if V.jitter:
+        rng = np.random.default_rng(12345)
+        off = rng.random(h * w).astype(np.float32)
+    else:
+        off = np.full(h * w, 0.5, np.float32)
+
+    vcol = np.asarray(_c.parse(V.color)[:3], np.float32) / 255.0
+    acc = np.zeros((h * w, 3), np.float32)
+    maps = getattr(stage, "_shadow_maps", None) or [None] * len(stage.lights)
+    dt = far / steps
+
+    for i in range(steps):
+        t = (i + off) * dt
+        pts = eye[None, :] + rays * t[:, None]
+        for li, L in enumerate(stage.lights):
+            lc = L.rgb()
+            if L.kind == "point":
+                dv = np.asarray(L.position, np.float32)[None, :] - pts
+                dist = np.linalg.norm(dv, axis=1, keepdims=True)
+                ldir = dv / np.maximum(dist, 1e-6)
+                atten = 1.0 / np.maximum(
+                    1.0 + 0.09 * dist + 0.032 * dist ** 2, 1e-6)
+            else:
+                ldir = -normalize(np.asarray(L.direction, np.float32))[None, :]
+                ldir = np.broadcast_to(ldir, pts.shape)
+                atten = 1.0
+            vis = 1.0
+            if li < len(maps) and maps[li] is not None:
+                sf = _shadow_factor(maps[li], pts)
+                vis = sf[:, None] if isinstance(sf, np.ndarray) else sf
+            cosa = (ldir * (-rays)).sum(1, keepdims=True)
+            ph = hg_phase(cosa, V.g)
+            acc += (vis * atten * ph * float(V.density)
+                    * dt[:, None] * lc[None, :] * vcol[None, :])
+
+    out = acc.reshape(h, w, 3)
+    if (h, w) != (height, width):
+        yi = np.clip((np.arange(height) * h) // height, 0, h - 1)
+        xi = np.clip((np.arange(width) * w) // width, 0, w - 1)
+        out = out[yi][:, xi]
+    return np.ascontiguousarray(out, np.float32)
+
+
 def render(stage: Stage, width: int, height: int, ss: int = 2,
-           chunk_pixels: int = 6_000_000, backend: str = "auto"):
+           chunk_pixels: int = 6_000_000, backend: str = "auto",
+           _camera=None, _clip_plane=None, _flip_winding=False):
     """Render the stage. Returns (rgb float32 HxWx3 linear, depth float32 HxW).
 
     Vectorised: every triangle is projected at once, candidate pixels for all
@@ -866,11 +1331,20 @@ def render(stage: Stage, width: int, height: int, ss: int = 2,
         raise ValueError(f"backend must be auto, python or rust, not {backend!r}")
     W, H = int(width * ss), int(height * ss)
     aspect = W / H
-    fl = 1.0 / math.tan(math.radians(stage.camera.fov) / 2)
-    view = stage.camera.view()
+    cam = _camera or stage.camera
+    fl = 1.0 / math.tan(math.radians(cam.fov) / 2)
+    view = cam.view()
     inv_view = np.linalg.inv(view)
-    near = stage.camera.near
-    eye = np.asarray(stage.camera.position, np.float32)
+    near = cam.near
+    eye = np.asarray(cam.position, np.float32)
+    units = stage.draw_units()
+    if stage._in_reflection:
+        # A mirror must not appear in its own reflection. The mirrored
+        # camera sits on the far side of the plane looking back through
+        # it, so leaving the reflector in means the reflector occludes
+        # everything and the buffer comes back as a flat sheet of floor.
+        units = [u for u in units
+                 if not getattr(u.material, 'reflective', False)]
 
     color = np.zeros((H * W, 3), np.float32)
     depth = np.full(H * W, np.inf, np.float32)
@@ -878,9 +1352,38 @@ def render(stage: Stage, width: int, height: int, ss: int = 2,
         color[:] = np.asarray(_c.parse(stage.background)[:3], np.float32) / 255.0
 
     # Shadow maps are rendered once per frame, before any shading needs them.
-    stage._shadow_maps = [shadow_pass(stage, L, L.shadow_size)
-                          if (L.shadows and L.kind == "directional") else None
-                          for L in stage.lights]
+    if not stage._in_reflection:
+        stage._shadow_maps = [shadow_pass(stage, L, L.shadow_size)
+                              if (L.shadows and L.kind == "directional") else None
+                              for L in stage.lights]
+
+    # The reflection pass. Render the scene from the mirrored camera, clipped
+    # to the half-space in front of the mirror, with the winding reversed
+    # because mirroring flips handedness. Guarded against recursion: a mirror
+    # may not see itself reflecting.
+    if (stage.reflector is not None and not stage._in_reflection
+            and any(getattr(o.material, "reflective", False) for o in units)):
+        pn, pd = stage.reflector.plane()
+        M = mirror_matrix(pn, pd)
+        rc = Camera(position=tuple(apply(M, np.asarray(cam.position,
+                                                       np.float32)[None])[0]),
+                    target=tuple(apply(M, np.asarray(cam.target,
+                                                     np.float32)[None])[0]),
+                    up=tuple(apply_dir(M, np.asarray(cam.up,
+                                                     np.float32)[None])[0]),
+                    fov=cam.fov, near=cam.near, far=cam.far)
+        s = max(0.05, min(1.0, float(stage.reflector.scale)))
+        rw, rh = max(8, int(width * s)), max(8, int(height * s))
+        stage._in_reflection = True
+        try:
+            rbuf, _ = render(stage, rw, rh, ss=1, chunk_pixels=chunk_pixels,
+                             backend=backend, _camera=rc,
+                             _clip_plane=(pn, pd), _flip_winding=True)
+        finally:
+            stage._in_reflection = False
+        stage._refl = (rbuf, rw, rh)
+    elif not stage._in_reflection:
+        stage._refl = None
 
     def _finalise():
         # Sky fills whatever the geometry did not cover. This has to run on
@@ -901,9 +1404,15 @@ def render(stage: Stage, width: int, height: int, ss: int = 2,
         if ss > 1:
             c = c.reshape(height, ss, width, ss, 3).mean(axis=(1, 3))
             dp = dp.reshape(height, ss, width, ss).min(axis=(1, 3))
+        # Scattering is added in linear light, before any tonemap, so
+        # bloom picks the beam up and ACES rolls it off. Added after the
+        # sRGB encode it would read as a pasted-on overlay.
+        if stage.volume is not None and not stage._in_reflection:
+            c = c + volumetric_pass(stage, dp, width, height, camera=cam)
         return c, dp
 
-    tv, tn, mid = _gather(stage, view, near)
+    tv, tn, mid = _gather(stage, view, near, units=units,
+                          clip_plane=_clip_plane)
     if len(tv) == 0:
         return _finalise()
 
@@ -917,8 +1426,10 @@ def render(stage: Stage, width: int, height: int, ss: int = 2,
     sy = (1 - py) * 0.5 * H
 
     area = (sx[:, 1]-sx[:, 0])*(sy[:, 2]-sy[:, 0]) - (sx[:, 2]-sx[:, 0])*(sy[:, 1]-sy[:, 0])
-    front = area < -1e-9
-    ds = np.array([stage.objects[i].material.double_sided for i in range(len(stage.objects))])
+    # Mirroring flips handedness, so the reflection pass keeps the
+    # triangles the main pass would have culled.
+    front = (area > 1e-9) if _flip_winding else (area < -1e-9)
+    ds = np.array([u.material.double_sided for u in units])
     keep = front | (ds[mid] & (np.abs(area) > 1e-9))
     tv, tn, mid, wz, sx, sy, area = (a[keep] for a in (tv, tn, mid, wz, sx, sy, area))
     if len(tv) == 0:
@@ -967,16 +1478,17 @@ def render(stage: Stage, width: int, height: int, ss: int = 2,
         # so the count of groups is the count of passes.
         groups = {}
         for m in np.unique(mids):
-            groups.setdefault(_mat_key(stage.objects[m].material),
+            groups.setdefault(_mat_key(units[m].material),
                               []).append(int(m))
         for ms in groups.values():
             sel = (mids == ms[0]) if len(ms) == 1 else np.isin(mids, ms)
-            mat = stage.objects[ms[0]].material
+            mat = units[ms[0]].material
             nn = nrm[sel]
             if mat.double_sided:
                 flip = (nn * vdir[sel]).sum(1, keepdims=True) < 0
                 nn = np.where(flip, -nn, nn)
-            out[sel] = _shade(stage, mat, pwl[sel], nn, vdir[sel])
+            out[sel] = _shade(stage, mat, pwl[sel], nn, vdir[sel],
+                              screen=(pix[sel], W, H))
 
         if stage.fog:
             fc, fs, fe = stage.fog

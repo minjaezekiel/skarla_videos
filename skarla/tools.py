@@ -1738,6 +1738,52 @@ def t_render_edit(spec=None, output="out/edit.gif", fps=None, force=False):
                  "warnings": p["issues"] if not p["ok"] else []})
 
 
+# ---- learning a concept -----------------------------------------------------
+@tool("concept_known",
+      "List the concepts this install has already learned. Check here first: "
+      "a learned concept costs nothing to reuse.", S())
+def concept_known():
+    from . import concept as C
+    return _txt({"known": C.known(),
+                 "next": "concept_brief(term) for any of these, or "
+                         "concept_learn(term) for a word not in the list"})
+
+
+@tool("concept_learn",
+      "Learn what something looks like when the prompt names a thing this "
+      "install has no reference for. Searches licensed image sources, "
+      "downloads a handful, and measures them: palette, spectral roll-off, "
+      "where the subject sits in frame, and -- for anything with a body -- "
+      "real bone-length proportions recovered by pose detection. Call this "
+      "BEFORE building a scene around an unfamiliar subject, then build to "
+      "the numbers it returns.",
+      S(term=STR, count=INT, licence=STR, source=STR, refresh=BOOL))
+def concept_learn(term, count=8, licence="commercial", source="openverse",
+                  refresh=False):
+    from . import concept as C
+    c = C.acquire(term, n=int(count), licence=licence, source=source,
+                  refresh=bool(refresh))
+    return _txt(c.brief() + "\n\n" + c.credits())
+
+
+@tool("concept_brief",
+      "What does this word look like? Returns the measured brief for a "
+      "concept, learning it first if it is not already known.",
+      S(term=STR, learn=BOOL))
+def concept_brief(term, learn=True):
+    from . import concept as C
+    return _txt(C.brief(term, acquire_if_missing=bool(learn)))
+
+
+@tool("concept_search",
+      "Preview the reference images available for a word without "
+      "downloading any. Use to check licences before committing.",
+      S(term=STR, count=INT, licence=STR, source=STR))
+def concept_search(term, count=8, licence="commercial", source="openverse"):
+    from . import concept as C
+    return _txt(C.search(term, n=int(count), licence=licence, source=source))
+
+
 def schemas() -> list[dict]:
     """Tool list in MCP shape."""
     return [{"name": t.name, "description": t.description, "inputSchema": t.schema}

@@ -24,6 +24,13 @@ from skarla import synthwatch as W
 PASS = FAIL = 0
 
 
+def _raises(fn):
+    try:
+        fn(); return False
+    except Exception:
+        return True
+
+
 def check(name, cond, extra=""):
     global PASS, FAIL
     if cond: PASS += 1; print(f"  ok   {name}")
@@ -208,6 +215,71 @@ for r in tr:
 check("a watch collects one row per call", len(wt.rows) == len(tr))
 check("and can say which was best", wt.best("detail_x") is not None)
 check("the table names its columns", "detail_x" in wt.table())
+
+# ---- coarse-to-fine sampling ------------------------------------------------
+print("cascade")
+def _scene(h=72, w=96, seed=0):
+    """Images with real layout: a bright band over a dark one, plus
+    texture. A patch index built from these can only reproduce the
+    layout if it is given a canvas small enough to see it."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(4):
+        a = np.zeros((h, w, 3), np.float32)
+        horizon = int(h * (0.35 + 0.05 * i))
+        a[:horizon] = (0.62, 0.70, 0.86)
+        a[horizon:] = (0.18, 0.26, 0.13)
+        a += rng.normal(0, 0.06, a.shape).astype(np.float32)
+        out.append(np.clip(a, 0, 1))
+    return out
+
+imgs = _scene()
+idxs = S.pyramid_index(imgs, (48, 64), levels=3, per_image=1500)
+check("pyramid_index returns one index per level", len(idxs) == 3, len(idxs))
+check("every level has entries", all(ix.levels[0].n > 0 for ix in idxs),
+      [ix.levels[0].n for ix in idxs])
+check("coarse levels hold fewer patches than fine ones",
+      idxs[0].levels[0].n < idxs[-1].levels[0].n,
+      [ix.levels[0].n for ix in idxs])
+
+out, tr = S.cascade(idxs, (48, 64, 3), seed=0, stride=4, draw=1.0)
+check("cascade returns the requested shape", out.shape == (48, 64, 3),
+      out.shape)
+check("cascade reports one record per level", len(tr) == 3, len(tr))
+check("cascade climbs to the target size",
+      tr[-1]["size"] == (48, 64) and tr[0]["size"] == (12, 16),
+      [r["size"] for r in tr])
+check("cascade output is in range", out.min() >= 0.0 and out.max() <= 1.0)
+check("cascade is deterministic",
+      np.allclose(out, S.cascade(idxs, (48, 64, 3), seed=0, stride=4,
+                                 draw=1.0)[0]))
+check("a different seed gives a different image",
+      not np.allclose(out, S.cascade(idxs, (48, 64, 3), seed=7, stride=4,
+                                     draw=1.0)[0]))
+
+# The claim the whole function exists for: it must beat the flat sampler
+# from noise, because an 8x8 patch on a full canvas cannot place a horizon.
+flat, _ = S.sample(idxs[-1], shape=(48, 64, 3), seed=0, stride=4, draw=1.0)
+check("cascade holds more variance than the flat sampler from noise",
+      out.std() > flat.std(), (round(float(out.std()), 4),
+                               round(float(flat.std()), 4)))
+check("and the coarse level is where that variance appears",
+      tr[0]["std"] > flat.std(), (tr[0]["std"], round(float(flat.std()), 4)))
+
+check("cascade refuses an empty index list", _raises(
+    lambda: S.cascade([], (16, 16, 3))))
+one, _ = S.cascade(idxs[-1:], (24, 32, 3), seed=1, stride=4)
+check("a single level still works", one.shape == (24, 32, 3), one.shape)
+
+# oversample is the knob that decides whether the coarse bank holds
+# layouts or swatches, so it must actually change the bank.
+small = S.pyramid_index(imgs, (48, 64), levels=3, per_image=1500,
+                        oversample=1.0)
+big = S.pyramid_index(imgs, (48, 64), levels=3, per_image=1500,
+                      oversample=3.0)
+check("oversample changes the coarse bank",
+      small[0].levels[0].n != big[0].levels[0].n,
+      (small[0].levels[0].n, big[0].levels[0].n))
 
 print("\n" + "=" * 52)
 print(f"{PASS} passed, {FAIL} failed")
