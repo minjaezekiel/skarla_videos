@@ -322,29 +322,30 @@ rgb_m, _a, ops = B.prepare(pil(FLAT), role="background", reference=ref,
 check("matching against a reference is recorded with its score",
       ops[-1]["op"] == "realism.match" and len(ops[-1]["score"]) == 2,
       str(ops[-1])[:120])
-check("and the match improves it",
-      ops[-1]["score"][1] <= ops[-1]["score"][0], str(ops[-1]["score"]))
+# realism.score is exp(-mean distance): HIGHER is better, 1.0 is a frame
+# indistinguishable from the reference. The record says so in the open,
+# because getting this backwards is easy and silent.
+check("the record says which way the score runs",
+      ops[-1]["higher_is_better"] is True)
+check("and the match never makes it worse",
+      ops[-1]["score"][1] >= ops[-1]["score"][0] - 1e-6,
+      str(ops[-1]["score"]))
 
-# realism.match searches a fidelity-weighted objective from the middle of its
-# space, never from identity, so on an import that already matches it can
-# return a grade that scores worse than doing nothing. The bridge refuses it
-# and records the refusal rather than quietly degrading the picture.
+# A still matched against itself is already perfect. realism.match carries
+# IDENTITY as a candidate, so the answer is to leave it alone -- it used to
+# be whatever least-bad grade the search reached from the middle of its
+# parameter space, measured 1.0000 -> 0.6007.
 _same = pil(grain(128, 128, seed=11, amp=0.05))
 rgb_n, _a, ops_n = B.prepare(_same, role="background", reference=_same,
-                             budget=40, seed=0)
+                             budget=60, seed=0)
 last = ops_n[-1]
-check("a grade that scores worse than doing nothing is not applied",
-      last.get("applied") is False or last["score"][1] < last["score"][0],
-      str(last))
-if last.get("applied") is False:
-    check("and the picture is returned untouched",
-          float(np.abs(rgb_n - np.asarray(_same, np.float32) / 255).max())
-          < 2 / 255)
-    check("with the reason written into the record",
-          "scored worse" in last["reason"])
-else:
-    check("and the improvement is real", last["score"][1] < last["score"][0])
-    check("(the guard did not need to fire on this input)", True)
+check("an import that already matches its reference is left alone",
+      last["left_alone"] is True, str(last["params"]))
+check("and comes back a perfect score, not a degraded one",
+      last["score"][1] > 0.999, str(last["score"]))
+check("the pixels really are untouched",
+      float(np.abs(rgb_n - np.asarray(_same, np.float32) / 255).max())
+      < 2 / 255)
 check("the result stays in 0..1", 0.0 <= rgb_m.min() and rgb_m.max() <= 1.0)
 
 print("\nprovenance written into the PNG itself")
@@ -495,21 +496,30 @@ check("the ledger can be given as a path",
       os.path.exists(os.path.join(tmp("p3"), "provenance.json")))
 
 print("\nend to end: a generated plate made to sit in a rendered shot")
-plate = pil(jpeg(lit(192, 192, seed=9), quality=30))
+# The shot is the clean original; the plate is the same content flattened and
+# stripped of grain, the way a generated still arrives. That is a difference
+# the post chain can actually close, which is the point of matching.
+_shot_a = jpeg(scene(192, 192, seed=8), quality=92)
+_shot_a = np.clip(_shot_a + np.random.default_rng(1)
+                  .normal(0, 0.012, _shot_a.shape), 0, 1).astype(np.float32)
+shot = pil(_shot_a)
+_flat = np.clip(_shot_a * 0.72 + 0.16, 0, 1)
+plate = pil(np.clip(_flat * 0.5 + _flat.mean(axis=2, keepdims=True) * 0.5,
+                    0, 1))
 plate_path = tmp("gen/plate.png")
 os.makedirs(os.path.dirname(plate_path), exist_ok=True)
-plate.save(plate_path)
-shot = pil(grain(192, 192, seed=4, amp=0.05))
+pil(jpeg(np.asarray(plate, np.float32) / 255, quality=30)).save(plate_path)
 e2e = B.import_still(plate_path, role="background", reference=shot,
                      generator={"model": "demo", "prompt": "an alley"},
-                     ledger=tmp("p4"), budget=40, seed=2)
+                     ledger=tmp("p4"), budget=240, seed=2)
 keys = {f.key for f in e2e.faults}
 check("the import names the codec it came through", "codec" in keys, str(keys))
 check("the statistics were matched to the shot",
       any(o["op"] == "realism.match" for o in e2e.provenance.operations))
 sc = [o for o in e2e.provenance.operations if o["op"] == "realism.match"][0]
-check(f"and the distance to the shot fell ({sc['score'][0]:.3f} -> "
-      f"{sc['score'][1]:.3f})", sc["score"][1] < sc["score"][0])
+check(f"and the plate moved toward the shot ({sc['score'][0]:.3f} -> "
+      f"{sc['score'][1]:.3f})", sc["score"][1] > sc["score"][0])
+check("so the grade was worth applying", sc["left_alone"] is False)
 final = e2e.save(tmp("p4/alley.png"))
 stamped = B.read_stamp(final)
 check("the finished file carries its own origin",

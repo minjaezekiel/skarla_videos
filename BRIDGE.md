@@ -215,7 +215,7 @@ in it:
 ```json
 [{"op": "delight", "strength": 1.0, "baked_light": [0.4729, 0.11]},
  {"op": "resize", "to": [256, 256], "reason": "no detail above this size"},
- {"op": "realism.match", "score": [0.071, 0.051], "evaluations": 48,
+ {"op": "realism.match", "score": [0.193, 0.409], "evaluations": 242,
   "params": {"grain": 0.0263, "lift": 0.02, "gamma": 1.23, "tone": 0.5,
              "softness": 0.65, "vignette": 0.17, "aberration": 1.2}}]
 ```
@@ -223,19 +223,21 @@ in it:
 That list goes into the provenance, so what was done to an imported picture
 stays recoverable.
 
-**A grade is only applied if it helps.** `realism.match` searches a
-fidelity-weighted objective starting from the middle of its parameter space,
-never from identity, so on an import that already matches the shot it can
-come back with a grade that scores *worse* than doing nothing — measured
-0.0028 → 0.0446 on a de-lit swatch against flat footage. The bridge compares
-the two and keeps the picture, recording the refusal rather than quietly
-degrading it:
+**A grade is only applied if it helps.** `realism.score` is
+`exp(-mean distance)`, so **higher is better** and 1.0 is a frame
+indistinguishable from the reference. `realism.match` now carries `IDENTITY`
+as one of its candidates and cannot return a grade worse than leaving the
+picture alone — it used to, on exactly the case this module hits most often,
+an import that already matches: measured 1.0000 → 0.6007 for a frame matched
+against itself. When doing nothing is the right answer the record says so:
 
 ```json
-{"op": "realism.match", "applied": false, "score": [0.0028, 0.0446],
- "reason": "the best grade found scored worse than leaving it alone; the
-            import already matches the reference this closely"}
+{"op": "realism.match", "score": [1.0, 1.0], "higher_is_better": true,
+ "left_alone": true, "evaluations": 50}
 ```
+
+The `higher_is_better` flag is in the record because getting this backwards
+is easy and silent, and a reader of the provenance should not have to guess.
 
 `delight()` is the cheap de-lighting every texture pipeline has: whatever
 varies slowly is called light, whatever varies quickly is called surface,
@@ -376,8 +378,10 @@ tell you whether an image was AI-generated.
   low without tiling in any useful sense.
 - **Roughness, metalness and normals are not recovered from a photograph.**
   Only albedo is, and only approximately, by de-lighting.
-- **`realism.match` can return a grade worse than identity** when the import
-  already matches. Guarded here, not fixed there: the search would have to
-  include its own starting point, which is `realism.py`'s decision to make.
+- **A match that cannot beat doing nothing returns identity**, and on
+  genuinely dissimilar sources it often does: the fidelity term forbids
+  moving far enough to close the gap. That is the honest answer, not a
+  failure, but it means `reference=` is worth giving only when the import
+  and the shot are the same kind of picture.
 - **Nothing here infers origin**, which means the ledger is exactly as
   honest as whoever filled it in.

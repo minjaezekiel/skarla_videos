@@ -491,34 +491,27 @@ def prepare(src, role: str = "layer", reference=None, *, budget: int = 160,
             ref = Image.open(os.path.expanduser(str(ref))).convert("RGB")
         res = realism.match(_pil(rgb), reference=ref, budget=int(budget),
                             seed=int(seed), fidelity=float(fidelity))
-        # The grade is only applied if it helps. realism.match searches a
-        # fidelity-weighted objective from the middle of its parameter
-        # space, never from identity, so on an import that already matches
-        # the shot it can come back with a grade that scores worse than
-        # doing nothing -- measured 0.0028 -> 0.0446 on a de-lit swatch
-        # against flat footage. Leaving the picture alone is always
-        # available and is recorded as the decision it is.
-        if res.score_after < res.score_before:
-            rgb = np.clip(np.asarray(realism.apply(_pil(rgb), res.params,
-                                                   seed=int(seed)),
-                                     np.float32), 0.0, 1.0)
-            if rgb.max(initial=0.0) > 1.5:
-                rgb = rgb / 255.0
-            ops.append({"op": "realism.match",
-                        "score": [round(res.score_before, 4),
-                                  round(res.score_after, 4)],
-                        "params": {k: round(float(v), 4)
-                                   for k, v in res.params.items()},
-                        "evaluations": res.evaluations})
-        else:
-            ops.append({"op": "realism.match",
-                        "applied": False,
-                        "score": [round(res.score_before, 4),
-                                  round(res.score_after, 4)],
-                        "reason": "the best grade found scored worse than "
-                                  "leaving it alone; the import already "
-                                  "matches the reference this closely",
-                        "evaluations": res.evaluations})
+        # `score` is exp(-mean distance): HIGHER is better, 1.0 is a frame
+        # indistinguishable from the reference. realism.match now carries
+        # IDENTITY as one of its candidates, so it cannot return a grade
+        # worse than leaving the picture alone, and the params it gives back
+        # are identity when that is the right answer -- applying them is then
+        # a no-op rather than a decision to skip.
+        rgb = np.clip(np.asarray(realism.apply(_pil(rgb), res.params,
+                                               seed=int(seed)),
+                                 np.float32), 0.0, 1.0)
+        if rgb.max(initial=0.0) > 1.5:
+            rgb = rgb / 255.0
+        left_alone = all(abs(res.params.get(k, v) - v) < 1e-9
+                         for k, v in realism.IDENTITY.items())
+        ops.append({"op": "realism.match",
+                    "score": [round(res.score_before, 4),
+                              round(res.score_after, 4)],
+                    "higher_is_better": True,
+                    "left_alone": left_alone,
+                    "params": {k: round(float(v), 4)
+                               for k, v in res.params.items()},
+                    "evaluations": res.evaluations})
     return rgb, alpha, ops
 
 

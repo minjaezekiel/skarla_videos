@@ -137,6 +137,50 @@ check("fidelity does not stop it fixing a real fault",
           blown, realism.match(blown, budget=140, seed=1).params,
           seed=1))["clipped"] < 0.05)
 
+print("\nidentity is always a candidate")
+check("IDENTITY leaves a frame alone",
+      float(np.abs(realism.apply(BASE, realism.IDENTITY) - BASE).max()) < 1e-5,
+      f"{float(np.abs(realism.apply(BASE, realism.IDENTITY) - BASE).max()):.2e}")
+check("it names every parameter the space has",
+      set(realism.IDENTITY) == set(realism.SPACE))
+check("and every value is inside its range",
+      all(realism.SPACE[k][0] - 1e-9 <= v <= realism.SPACE[k][1] + 1e-9
+          for k, v in realism.IDENTITY.items()))
+
+# The bug this exists for: a frame matched against itself is already perfect,
+# and the search -- which starts from the middle of SPACE, itself a heavy
+# grade, and used not to evaluate identity at all -- would hand back whatever
+# least-bad point it reached. Measured 1.0000 -> 0.6007 at budget 60.
+same = realism.match(BASE, reference=BASE, budget=60, seed=0)
+check("a frame matched against itself is left alone",
+      same.score_after > same.score_before - 1e-6,
+      f"{same.score_before:.4f} -> {same.score_after:.4f}")
+check("and the parameters returned are identity, not a near miss",
+      all(abs(same.params[k] - v) < 1e-9
+          for k, v in realism.IDENTITY.items()), str(same.params))
+
+# Across budgets and on frames that do need work: never worse than nothing.
+worse = []
+for _b in (40, 120, 240):
+    for _frame, _ref in ((blown, None), (BASE, None), (blown, BASE),
+                         (BASE, blown), (BASE, BASE)):
+        _m = realism.match(_frame, reference=_ref, budget=_b, seed=3)
+        if _m.score_after < _m.score_before - 1e-6:
+            worse.append((_b, _m.score_before, _m.score_after))
+check("no budget or pairing makes it return a grade worse than doing nothing",
+      not worse, str(worse))
+
+# Relative, not absolute: score is exp(-mean distance), so a badly blown
+# frame sits near zero and a real fix doubles a very small number rather
+# than moving it by a tenth.
+_fx = realism.match(blown, budget=240, seed=1)
+check("it still finds a real grade when one is worth finding",
+      _fx.score_after > _fx.score_before * 1.5,
+      f"{_fx.score_before:.5f} -> {_fx.score_after:.5f}")
+check("identity is compared, not used as the start: starting there would "
+      "freeze the search",
+      realism.match(blown, budget=240, seed=1).params != realism.IDENTITY)
+
 print("\nthe filmstrip: one vision call for a whole shot")
 frames = [np.clip(BASE + i * 0.02, 0, 1) for i in range(6)]
 sheet = realism.filmstrip(frames, cols=3, scale=0.5)

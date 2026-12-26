@@ -179,6 +179,15 @@ def score(frame, reference=None, target=None, tolerance=None) -> float:
 
 
 # ---- the fix ----------------------------------------------------------------
+#: The parameters that leave a frame alone. `apply(frame, IDENTITY)` is a
+#: no-op to within 1e-6 -- only the sRGB decode/encode round trip -- and it
+#: is the candidate `match` measures everything else against.
+IDENTITY = {
+    "exposure": 0.0, "lift": 0.0, "gamma": 1.0, "gain": 1.0,
+    "saturation": 1.0, "warmth": 0.0, "grain": 0.0, "vignette": 0.0,
+    "aberration": 0.0, "softness": 0.0, "tone": 0.0,
+}
+
 #: Parameters `match` is allowed to move, and the range of each.
 SPACE = {
     "exposure": (-1.2, 1.2),
@@ -272,6 +281,25 @@ def match(frame, reference=None, budget: int = 240, seed: int = 0,
     contrast, so the grade fixes clipped highlights and missing grain without
     deciding the scene is a different colour. Raise it to stay closer to the
     original, lower it to let the grade move further.
+
+    **`IDENTITY` is always one of the candidates, so the search cannot
+    return a grade worse than doing nothing.** It did before. The search
+    begins from the middle of `SPACE`, which is itself a heavy grade --
+    vignette 0.17, softness 0.65, aberration 1.2 -- and identity was never
+    evaluated, so on a frame that *already* matched its reference the result
+    was whatever least-bad point the walk reached from there: measured 1.0000
+    -> 0.6007 at budget 60 and 1.0000 -> 0.8500 at budget 240, a perfect
+    frame made substantially worse by being matched to itself.
+
+    Identity is compared at the end rather than used as the starting point,
+    and that is deliberate. Starting there freezes the search: both penalty
+    terms are measured against the original and are zero at identity, so the
+    first step in any direction is charged the full fidelity cost before it
+    has bought any improvement, and the walk never leaves. Measured on a
+    frame that genuinely needed a grade, starting from identity scored 0.1930
+    -- unchanged, the search found nothing -- where starting from the middle
+    reached 0.4093 on the same budget. So the midpoint start stays, and
+    identity is added as the candidate it should always have been.
     """
     import time
 
@@ -307,10 +335,20 @@ def match(frame, reference=None, budget: int = 240, seed: int = 0,
     r = solve.fit(render, SPACE, objective=loss, budget=int(budget),
                   method=method, seed=seed,
                   start={k: (lo + hi) / 2 for k, (lo, hi) in SPACE.items()})
-    out = apply(base, r.params, seed=seed)
-    return Match(params=r.params, score_before=before,
+
+    # Doing nothing is a candidate, and it is the one everything else has to
+    # beat. Compared on `loss`, not on `score`, so the fidelity term still
+    # applies: a grade that reached better statistics by repainting the
+    # picture should not win here either, and comparing on the objective the
+    # search was given is the only consistent way to say so.
+    params = r.params
+    out = apply(base, params, seed=seed)
+    flat = apply(base, IDENTITY, seed=seed)
+    if loss(flat) < loss(out):
+        params, out = dict(IDENTITY), flat
+    return Match(params=params, score_before=before,
                  score_after=score(out, ref, target, tolerance),
-                 evaluations=calls["n"],
+                 evaluations=calls["n"] + 2,
                  seconds=time.time() - t0)
 
 

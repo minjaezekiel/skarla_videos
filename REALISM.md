@@ -39,8 +39,9 @@ aesthetic complaints, they are measurements, and they are why it looks fake.
 
 `match` is the solver from [`SOLVE.md`](SOLVE.md) pointed at a grade instead
 of at geometry. The objective is the statistical distance from the target, so
-the search optimises exactly the number `score` reports — there is no separate
-metric to be gamed. Each evaluation is one pass of the post chain over one
+the search optimises exactly the number `score` reports, plus the fidelity
+term below — and doing nothing is always one of the candidates, so it cannot
+hand back a grade worse than the frame it was given. Each evaluation is one pass of the post chain over one
 frame, not a re-render, so it costs seconds.
 
 ```
@@ -73,6 +74,46 @@ and contrast:
 Seven times less repainting for a 0.09 drop in score — and clipping still goes
 to zero, because fixing a blown highlight is not repainting, it is the fault
 you came to fix.
+
+## The second mistake, which was quieter
+
+`score` is `exp(-mean distance)`: **higher is better**, and 1.0 is a frame
+indistinguishable from its reference. The search began from the middle of
+`SPACE` — itself a heavy grade, with vignette 0.17, softness 0.65 and
+aberration 1.2 — and never evaluated doing nothing at all. So on a frame
+that *already* matched, it returned whichever least-bad point the walk
+happened to reach. A frame matched against itself went **1.0000 → 0.6007**
+at budget 60, and 1.0000 → 0.8500 at 240: a perfect frame made worse by
+being asked to match itself.
+
+`IDENTITY` is now one of the candidates, compared on the same objective the
+search was given — so the fidelity term still applies, and a grade that
+reached better statistics by repainting the picture does not win here
+either. If nothing beats leaving the frame alone, `match` returns `IDENTITY`
+and says so.
+
+Identity is compared at the end rather than used as the *starting point*,
+and that is deliberate. Both penalty terms are measured against the
+original and are zero at identity, so a search starting there is charged the
+full fidelity cost for its first step in any direction before that step has
+bought any improvement, and it never leaves. Measured on a frame that
+genuinely needed a grade: starting from identity scored **0.1930**, which is
+to say the search found nothing at all, where starting from the middle
+reached **0.4093** on the same budget.
+
+The honest consequence is that on a small budget, or between two pictures
+too unalike for the post chain to reconcile under the fidelity constraint,
+`match` will return `IDENTITY`. That is the right answer rather than a
+failure — but it does mean the grade is worth asking for when the frame and
+its reference are the same kind of picture:
+
+| budget | result |
+|---|---|
+| 40 | identity — nothing found worth applying |
+| 60 | identity |
+| 100 | 0.1930 → 0.2873 |
+| 160 | 0.1930 → 0.4053 |
+| 240 (default) | 0.1930 → 0.4093 |
 
 ## Seeing a whole shot at once
 
