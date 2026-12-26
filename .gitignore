@@ -4,3 +4,8 @@ out/
 __pycache__/
 *.pyc
 .DS_Store
+
+# The Rust core is built, not versioned. `python3 -m skarla build-core`
+# makes it; without it the pure-Python renderer runs unchanged.
+rust/target/
+skarla/_lib/

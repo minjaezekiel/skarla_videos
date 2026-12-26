@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 1716 assertions, 21 suites
+python3 tests/run_all.py                 # 1770 assertions, 22 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -387,6 +387,45 @@ polygonisation from a distance field to triangles, verified against
 closed-form volumes (unit sphere to 0.0% at resolution 128). See
 [ASSETS.md](ASSETS.md).
 
+## Faster, without becoming a different renderer
+
+Frames are pure functions of time, so they parallelise perfectly, and the
+only thing between this toolkit and real-time was the constant factor on
+the rasteriser. `rust/` is a small, dependency-free crate that answers one
+question — which triangle is visible at each pixel, and with what weights.
+
+```bash
+skarla core --build      # needs cargo
+skarla core              # what got loaded, and why
+```
+
+It does **not** shade, on purpose. Every material is a Python closure, and
+a renderer that could only use materials written in Rust would have traded
+the thing that makes the library worth using for a constant factor.
+
+It is also optional and it is not the reference. `three.py` still contains
+a complete NumPy rasteriser, that one defines what a correct frame is, and
+the Rust core is tested against it. Missing, mis-built or switched off with
+`SKARLA_NO_RUST=1`, every picture is identical and only the clock changes.
+
+| scene | triangles | python | rust | |
+|---|---|---|---|---|
+| ground, four trees, a building, shadows | 1 750 | 1.306 s | 0.645 s | 2.02× |
+| 40 trees and 6 buildings | 15 610 | 1.802 s | 0.745 s | **2.42×** |
+| one procedural material, shading-bound | 13 826 | 2.230 s | 1.952 s | 1.14× |
+
+The visibility pass itself went from **0.710 s to 0.060 s** on the dense
+frame. End-to-end that is 1.1× to 2.4×, and the gap is the honest part: you
+can only speed up what you replace, and once the rasteriser stops being the
+bottleneck the bottleneck is shading, which is NumPy by design.
+
+The backends agree to float32 epsilon. Two differences are bounded rather
+than absent — a depth tie may fall either way (one pixel in 160,491), and a
+*cellular* material can land in a different cell when the sample position
+differs in its last bits (3 pixels in 230,400, mean difference 1.1e-07).
+See [RUST.md](RUST.md), including the NaN that `f32::min` hid and the clamp
+that turned it into a plausible depth.
+
 ## What a thing is made of
 
 `materials.py` is the layer that replaces a diffusion model's *material*
@@ -559,6 +598,7 @@ skarla/
   meshio.py    import real geometry: OBJ/MTL, glTF 2.0, GLB
   key.py       chroma/luma/difference mattes, edge unmix, linear composite
   materials.py fourteen procedural surfaces: albedo, roughness, metal, relief
+  fast.py      loads the optional Rust core; falls back in silence
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
   ingest.py    decode, style profiles, scaffolding, matching, autotune
@@ -566,8 +606,9 @@ skarla/
   tools.py     the agent tool registry
   mcp_server.py / ollama_agent.py     transports
   codec/       apng.py  gif.py  ffmpeg.py
+rust/          the optional rasteriser core: no dependencies, not required
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         1716 assertions, no test framework needed
+tests/         1770 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 

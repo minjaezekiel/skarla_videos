@@ -21,10 +21,18 @@ licence agreement.
 ## Running the tests
 
 ```bash
-python3 tests/run_all.py            # all 9 suites, ~70s
+python3 tests/run_all.py            # all 22 suites, ~160s
 python3 tests/run_all.py rig camera # only matching suites
 python3 tests/test_rig_qc.py        # one suite, full output
+SKARLA_NO_RUST=1 python3 tests/run_all.py   # again, without the Rust core
 ```
+
+**Run it both ways.** The optional Rust rasteriser is on whenever it is
+built, so the ordinary run exercises it and the pure-Python renderer goes
+untested unless you ask for it. `tests/test_fast.py` compares the two, but
+see the second bullet below: that comparison cannot catch a bug they share,
+and what does catch those is the rest of the suite -- which asserts against
+analytic answers -- running on each backend in turn.
 
 The suites are plain scripts with no framework: each prints `N passed, M
 failed` and exits non-zero on failure. `run_all.py` runs each in its own

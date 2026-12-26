@@ -77,6 +77,7 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Imported geometry** | `meshio.py` | OBJ/MTL, glTF 2.0 and GLB, because a believable human is modelled or scanned, never derived |
 | **Keying and compositing** | `key.py` | mattes, edge unmixing and a linear-light compositor, because a composite gives itself away at the edge |
 | **Materials** | `materials.py` | fourteen procedural surfaces answering with roughness and metalness, not colour, because gloss is what separates a render from a photograph |
+| **The Rust core** | `rust/`, `fast.py` | the visibility pass in a dependency-free crate: optional, deterministic, and tested against the NumPy renderer that remains the reference |
 | **Polygonisation** | `sdf.mesh()` | surface nets from a distance field to triangles: organic form without seams |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
 | Audio synthesis | `audio.py` | oscillators, ADSR, filters, delay, reverb, limiter |
@@ -117,19 +118,19 @@ mapping (PCF + normal-offset bias), sky and atmosphere, motion blur (shutter
 integral over `Scene.render_time`), and 2D character rigging (`puppet.py`).
 The timeline, long the single biggest gap, is **done** as well — see
 [TIMELINE.md](TIMELINE.md) — along with the composable asset library
-([ASSETS.md](ASSETS.md)), keying and compositing ([KEY.md](KEY.md))
-and the procedural material library ([MATERIALS.md](MATERIALS.md)).
+([ASSETS.md](ASSETS.md)), keying and compositing ([KEY.md](KEY.md)),
+the procedural material library ([MATERIALS.md](MATERIALS.md)) and the
+Rust render core ([RUST.md](RUST.md)).
 
 | # | feature | why | difficulty |
 |---|---|---|---|
 | 1 | **Effects graph ("after effects")** | composited node chain: glow, distort, track-to-layer — keying itself is now built | medium |
 | 2 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
-| 3 | **Rust render core** | 0.16–0.30 s/frame today, so a 30s clip is minutes; frames are pure functions so they parallelise perfectly | hard but mechanical |
-| 4 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
-| 5 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
-| 6 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
-| 7 | **SVG / Lottie import** | designer output becomes a scene | medium |
-| 8 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
+| 3 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
+| 4 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
+| 5 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
+| 6 | **SVG / Lottie import** | designer output becomes a scene | medium |
+| 7 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
 
 ### Known limits of what *is* built
 

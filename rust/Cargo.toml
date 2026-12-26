@@ -1,0 +1,22 @@
+[package]
+name = "skarla_core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Hot rasterisation kernels for skarla. Optional: the Python path is the reference."
+
+[lib]
+name = "skarla_core"
+crate-type = ["cdylib"]
+
+# No dependencies, on purpose. This crate is an optional accelerator for a
+# toolkit whose whole claim is that you can read it and account for every
+# line it runs; a transitive tree nobody has read would undo that. std has
+# scoped threads, which is the only thing here that would have needed one.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

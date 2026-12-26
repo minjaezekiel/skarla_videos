@@ -373,6 +373,28 @@ def cmd_key(args):
     return 0 if rep["ok"] else 1
 
 
+def cmd_core(args):
+    """Report on, or build, the optional Rust rasteriser."""
+    from . import fast
+    if args.build:
+        r = fast.build(quiet=True)
+        if not r.get("built"):
+            print(f"build failed: {r.get('error', r.get('why'))}")
+            return 1
+        print(f"built {r['path']}")
+        return 0
+    print(f"  available  {fast.available()}")
+    print(f"  why        {fast.why()}")
+    if fast.available():
+        print(f"  path       {fast.library_path()}")
+        print(f"  interface  v{fast.version()}")
+        print(f"  threads    {fast.threads() or 'one per cpu'}")
+    else:
+        print("  the pure-Python renderer is in use and every picture is "
+              "the same;\n  `skarla core --build` needs cargo on PATH.")
+    return 0
+
+
 def cmd_materials(args):
     """List, describe or preview the procedural material library."""
     from . import materials
@@ -627,6 +649,14 @@ def cmd_info(args):
     print(f"  self-written encoders : {' '.join(sorted(codec.SELF_WRITTEN))}")
     v = codec.ffmpeg.version()
     print(f"  ffmpeg                : {v if v else 'NOT FOUND (install for .mp4/.webm/.mov)'}")
+    from . import fast
+    if fast.available():
+        t = fast.threads()
+        core = f"v{fast.version()}, {t} threads" if t else \
+            f"v{fast.version()}, one thread per cpu"
+    else:
+        core = f"not loaded -- {fast.why()}"
+    print(f"  rust core             : {core}")
     if args.scene:
         s = _scene(args)
         print(f"  scene                 : {json.dumps(s.info())}")
@@ -820,6 +850,11 @@ def build_parser():
     asp.add_argument("--preview", metavar="FILE.png",
                      help="render it, or the whole sheet, to an image")
     asp.set_defaults(fn=cmd_assets, attr=None, duration=None, fps=None, ss=None)
+
+    cr = sub.add_parser("core", help="the optional Rust rasteriser")
+    cr.add_argument("--build", action="store_true",
+                    help="compile it with cargo")
+    cr.set_defaults(fn=cmd_core, attr=None, duration=None, fps=None, ss=None)
 
     mt = sub.add_parser("materials", help="the procedural material library")
     mt.add_argument("name", nargs="?", help="one material, in detail")

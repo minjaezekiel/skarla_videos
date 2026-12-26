@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import color as _c
+from . import fast
 
 
 # ---- small linear algebra ---------------------------------------------------
@@ -373,6 +374,23 @@ def _clip_near(pv, pn, near):
     return out
 
 
+def _mat_key(mat):
+    """Two materials with this key shade identically, so shade them together.
+
+    A scene composed from assets has one Material object per part -- a
+    building is sixty-four objects and seven actual materials -- and shading
+    each group separately costs a full pass over the frame's pixels for
+    every one of them. The callables are compared by identity, never by
+    value: two closures with the same code are still two different
+    materials, and merging them would be a correctness bug rather than a
+    slow render.
+    """
+    return (str(mat.color), float(mat.specular), float(mat.shininess),
+            float(mat.rim), str(mat.rim_color), float(mat.emissive),
+            int(mat.toon), float(mat.ambient), bool(mat.double_sided),
+            id(mat.texture), id(mat.surface))
+
+
 def _shade(stage, mat, p_world, n, view_dir):
     """Per-pixel shading for a batch of K surface points. Returns (K,3) linear RGB."""
     base = mat.base()[None, :]
@@ -683,6 +701,13 @@ def shadow_pass(stage, light, size=512):
     sx, sy, wz, area, x0, x1, y0, y1 = (a[keep] for a in (sx, sy, wz, area, x0, x1, y0, y1))
     if len(sx) == 0:
         return None
+    if fast.available():
+        depth = fast.raster_depth(sx, sy, wz, area, size)
+        return {"view": view, "half": half, "size": size,
+                "depth": depth.reshape(size, size),
+                "bias": light.shadow_bias * max(1.0, radius * 0.25),
+                "strength": light.shadow_strength}
+
     bw, bh = x1 - x0 + 1, y1 - y0 + 1
     npix = bw * bh
 
@@ -818,7 +843,7 @@ def _gather(stage, view, near):
 
 
 def render(stage: Stage, width: int, height: int, ss: int = 2,
-           chunk_pixels: int = 6_000_000):
+           chunk_pixels: int = 6_000_000, backend: str = "auto"):
     """Render the stage. Returns (rgb float32 HxWx3 linear, depth float32 HxW).
 
     Vectorised: every triangle is projected at once, candidate pixels for all
@@ -826,7 +851,19 @@ def render(stage: Stage, width: int, height: int, ss: int = 2,
     with a single scatter-min, and shading runs once per material over only the
     pixels that survived. That removes the per-triangle Python overhead, which
     is what made the straightforward version unusable on dense meshes.
+
+    `backend` picks who does the visibility pass. "auto" uses the Rust core
+    when it is loaded and this code when it is not; "python" and "rust" ask
+    for one by name, and "rust" raises if it is unavailable rather than
+    quietly doing something else. Shading is the same code either way: the
+    backend decides which triangle is seen where, and nothing else.
     """
+    use_fast = (fast.available() if backend == "auto"
+                else backend == "rust")
+    if backend == "rust" and not fast.available():
+        raise RuntimeError(f"the Rust core is not available: {fast.why()}")
+    if backend not in ("auto", "python", "rust"):
+        raise ValueError(f"backend must be auto, python or rust, not {backend!r}")
     W, H = int(width * ss), int(height * ss)
     aspect = W / H
     fl = 1.0 / math.tan(math.radians(stage.camera.fov) / 2)
@@ -908,6 +945,61 @@ def render(stage: Stage, width: int, height: int, ss: int = 2,
         acc += n
     bounds.append((start, len(npix)))
 
+    def _paint(tri, bwt, z, pix, nrm=None, pvv=None):
+        """Shade the pixels that won, whichever backend decided they won.
+
+        Both paths end here on purpose. The backends disagree about how to
+        find the visible triangle; they must not be able to disagree about
+        what it then looks like. The Rust core interpolates the normal and
+        the view position itself and passes them in; the Python path has to
+        gather and interpolate them here.
+        """
+        if nrm is None:
+            nrm = normalize(np.einsum("ij,ijk->ik", bwt, tn[tri]))
+            pvv = np.einsum("ij,ijk->ik", bwt, tv[tri])
+        pwl = apply(inv_view, pvv)
+        vdir = normalize(eye[None, :] - pwl)
+
+        mids = mid[tri]
+        out = np.zeros((len(pix), 3), np.float32)
+        # Group the visible objects by what they actually shade like, not by
+        # which object they are. Each group costs one pass over its pixels,
+        # so the count of groups is the count of passes.
+        groups = {}
+        for m in np.unique(mids):
+            groups.setdefault(_mat_key(stage.objects[m].material),
+                              []).append(int(m))
+        for ms in groups.values():
+            sel = (mids == ms[0]) if len(ms) == 1 else np.isin(mids, ms)
+            mat = stage.objects[ms[0]].material
+            nn = nrm[sel]
+            if mat.double_sided:
+                flip = (nn * vdir[sel]).sum(1, keepdims=True) < 0
+                nn = np.where(flip, -nn, nn)
+            out[sel] = _shade(stage, mat, pwl[sel], nn, vdir[sel])
+
+        if stage.fog:
+            fc, fs, fe = stage.fog
+            fcol = np.asarray(_c.parse(fc)[:3], np.float32) / 255.0
+            ff = np.clip((z - fs) / max(1e-6, fe - fs), 0, 1)[:, None]
+            out = out * (1 - ff) + fcol[None, :] * ff
+        color[pix] = out
+
+    if use_fast:
+        # The Rust core walks the scanlines a triangle actually covers, so
+        # the candidate pixels the loop below has to build never exist.
+        tri_id, zb, _bw, nrm_b, pos_b = fast.raster(
+            sx, sy, wz, area, W, H, normals=tn, positions=tv)
+        seen = tri_id >= 0
+        if not seen.any():
+            return _finalise()
+        pix = np.nonzero(seen)[0]
+        tri = tri_id[pix].astype(np.int64)
+        z = zb[pix]
+        depth[pix] = z
+        _paint(tri, None, z, pix, nrm=nrm_b[pix], pvv=pos_b[pix])
+        return _finalise()
+
     for (a0, a1) in bounds:
         sl = slice(a0, a1)
         n = npix[sl]
@@ -948,28 +1040,6 @@ def render(stage: Stage, width: int, height: int, ss: int = 2,
         uniq[1:] = pix[1:] != pix[:-1]
         tri, iw, z, pix = tri[uniq], iw[uniq], z[uniq], pix[uniq]
 
-        bwt = iw * z[:, None]
-        nrm = normalize(np.einsum("ij,ijk->ik", bwt, tn[tri]))
-        pvv = np.einsum("ij,ijk->ik", bwt, tv[tri])
-        pwl = apply(inv_view, pvv)
-        vdir = normalize(eye[None, :] - pwl)
-
-        mids = mid[tri]
-        out = np.zeros((len(pix), 3), np.float32)
-        for m in np.unique(mids):
-            sel = mids == m
-            mat = stage.objects[m].material
-            nn = nrm[sel]
-            if mat.double_sided:
-                flip = (nn * vdir[sel]).sum(1, keepdims=True) < 0
-                nn = np.where(flip, -nn, nn)
-            out[sel] = _shade(stage, mat, pwl[sel], nn, vdir[sel])
-
-        if stage.fog:
-            fc, fs, fe = stage.fog
-            fcol = np.asarray(_c.parse(fc)[:3], np.float32) / 255.0
-            ff = np.clip((z - fs) / max(1e-6, fe - fs), 0, 1)[:, None]
-            out = out * (1 - ff) + fcol[None, :] * ff
-        color[pix] = out
+        _paint(tri, iw * z[:, None], z, pix)
 
     return _finalise()

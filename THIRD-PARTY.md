@@ -51,6 +51,26 @@ OpenCV optionally keeps those out of skarla's distribution story entirely.
 Affected code paths, all with fallbacks: `encode_qc.py`, `rig_qc.py`,
 `puppet.py`, `camera.py`, `image2motion.py`.
 
+## The Rust core
+
+`rust/` builds `libskarla_core`, an optional accelerator for the
+rasteriser. It is part of this project, AGPL-3.0-or-later like the rest,
+and it has **no dependencies at all** -- the `[dependencies]` table in
+`rust/Cargo.toml` is empty and is meant to stay that way. Scoped threads
+are in `std`, which was the only thing here that might have needed a crate.
+
+That is deliberate rather than minimalist. The audit above is only worth
+something if it is complete, and a transitive tree nobody has read would
+make it a guess. It also keeps the build honest: `cargo build --release`
+needs no network.
+
+The core is **never required**. `three.py` contains the complete NumPy
+rasteriser that defines correct output, `tests/test_fast.py` renders the
+same stages both ways and compares, and the suite runs green on a machine
+with no Rust toolchain at all -- the Rust tests skip rather than fail. No
+compiled artefact is committed: `rust/target/` and `skarla/_lib/` are
+ignored, because a binary in the repository is a binary nobody has read.
+
 ## External programs, invoked as subprocesses
 
 None of these are bundled, linked, or redistributed. skarla executes them if
