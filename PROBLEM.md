@@ -300,7 +300,34 @@ a hope.
    Coarse-to-fine is the obvious source — solve the field at quarter
    resolution and upsample it as the initialisation, which is standard
    and not yet done here.
-3. **The per-query cost is still 500–900 distance checks.** Classic
+3. **Memory, which turned out to bite before speed did.** A single
+   854×480 frame peaked at **6.4 GB** and the machine killed a
+   measurement run mid-sweep — silently, with no traceback, which is
+   how that failure presents and why it took a deliberate
+   `ru_maxrss` probe to find.
+
+   The obvious suspect was `_dist`, which materialises a
+   `(gy, gx, m, d)` candidate tensor: 756 MB per gather at m=60, with
+   several live during a merge. Evaluating it in strips of grid rows is
+   correct and is now done — and it moved the peak from 5.65 GB to
+   6.42 GB, i.e. not at all. The binding allocation was somewhere else
+   entirely: `Bank.pixels` fetches the raw pixels of all k candidates
+   per query, 98,514 × 12 × 432 floats = **2.0 GB**, doubled by
+   normalising them. It also did so with a Python loop over 1.2 million
+   rows, which was most of a 348-second frame.
+
+   Fancy-indexing the fetch and averaging the candidates in chunks
+   takes the peak to **1.02 GB**, of which 0.54 GB is the bank itself —
+   so the per-frame working set is about 480 MB and is now flat in
+   frame size rather than growing with it. 1080p is a memory
+   non-problem; before this it would have wanted ~30 GB.
+
+   The lesson is the one that keeps recurring in this document: the
+   plausible explanation was wrong and a five-line measurement settled
+   it in a minute. Profiling beats reasoning about allocations, every
+   time.
+
+4. **The per-query cost is still 500–900 distance checks.** Classic
    PatchMatch quotes closer to 20, because its propagation is sequential
    and ours is a vectorised approximation of it. A Rust kernel doing the
    real sequential scan is the obvious fix and the project already has a

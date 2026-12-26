@@ -126,15 +126,23 @@ class Bank:
         return self.offset[j] + sy * self.wp[j] + sx
 
     def pixels(self, rows):
-        """Fetch the actual patch pixels for a set of rows: (n, p*p*c)."""
+        """Fetch the actual patch pixels for a set of rows: (n, p*p*c).
+
+        Fancy-indexed, not looped. The first version iterated in Python
+        over every row, which at a full frame is 1.2 million iterations
+        per retrieval pass and was most of a 348-second frame time.
+        """
         j, sy, sx = self.decode(rows)
         p = self.patch
-        out = np.empty((len(j), p * p * self.images[0].shape[2]), np.float32)
+        c = self.images[0].shape[2]
+        dy, dx = np.mgrid[0:p, 0:p]
+        out = np.empty((len(j), p * p * c), np.float32)
         for im in np.unique(j):
             sel = np.where(j == im)[0]
             src = self.images[int(im)]
-            for i in sel:
-                out[i] = src[sy[i]:sy[i] + p, sx[i]:sx[i] + p, :].ravel()
+            ys = sy[sel][:, None, None] + dy[None, :, :]
+            xs = sx[sel][:, None, None] + dx[None, :, :]
+            out[sel] = src[ys, xs].reshape(len(sel), p * p * c)
         return out
 
     # -- construction --------------------------------------------------
@@ -247,12 +255,36 @@ class Field:
                 "mean_d2": float(self.d2[:, :, 0].mean())}
 
 
-def _dist(Q, bank, rows):
-    """Squared distance from each query to each candidate. (gy,gx,m)."""
+STRIP = 48          # grid rows per distance-evaluation strip
+
+
+def _dist(Q, bank, rows, strip=STRIP):
+    """Squared distance from each query to each candidate. (gy,gx,m).
+
+    Evaluated in strips of grid rows. The whole-array version peaked at
+    **5.65 GB** on an 854x480 frame and was killed by the machine before
+    a measurement finished -- the candidate tensor is
+    gy * gx * m * d floats, which at m = 60 and d = 32 is 756 MB for one
+    gather, and several are live at once during a merge. Striping makes
+    the peak independent of frame height for the price of a Python loop
+    over about ten iterations.
+    """
     gy, gx, m = rows.shape
-    z = bank.Z[rows.reshape(-1)]                      # (gy*gx*m, d)
-    q = np.repeat(Q.reshape(-1, Q.shape[-1]), m, axis=0)
-    return ((q - z) ** 2).sum(1).reshape(gy, gx, m).astype(np.float32)
+    out = np.empty((gy, gx, m), np.float32)
+    d = Q.shape[-1]
+    # One scratch buffer, reused. `(q - z) ** 2` would allocate the
+    # difference and then its square, doubling the strip's peak for no
+    # reason; subtract and square in place instead.
+    buf = np.empty((min(strip, gy) * gx * m, d), np.float32)
+    for y0 in range(0, gy, strip):
+        y1 = min(y0 + strip, gy)
+        n = (y1 - y0) * gx * m
+        b = buf[:n]
+        np.take(bank.Z, rows[y0:y1].reshape(-1), axis=0, out=b)
+        np.subtract(np.repeat(Q[y0:y1].reshape(-1, d), m, axis=0), b, out=b)
+        np.square(b, out=b)
+        out[y0:y1] = b.sum(1).reshape(y1 - y0, gx, m)
+    return out
 
 
 def _keep_best(rows, d2, k, key=None):
@@ -278,18 +310,26 @@ def _keep_best(rows, d2, k, key=None):
     converged, which is exactly where it was working.
     """
     gy, gx, m = rows.shape
-    kk = d2 if key is None else key
-    o = np.argsort(kk, axis=2, kind="stable")
-    r = np.take_along_axis(rows, o, 2)
-    d = np.take_along_axis(d2, o, 2)
     if m <= k:
-        return r, d
-    dup = np.zeros(r.shape, bool)
-    for i in range(1, m):
-        dup[:, :, i] = (r[:, :, :i] == r[:, :, i:i + 1]).any(2)
-    key = dup.astype(np.int32) * m + np.arange(m, dtype=np.int32)
-    o2 = np.argsort(key, axis=2, kind="stable")[:, :, :k]
-    return np.take_along_axis(r, o2, 2), np.take_along_axis(d, o2, 2)
+        o = np.argsort(d2 if key is None else key, axis=2, kind="stable")
+        return np.take_along_axis(rows, o, 2), np.take_along_axis(d2, o, 2)
+    outr = np.empty((gy, gx, k), rows.dtype)
+    outd = np.empty((gy, gx, k), d2.dtype)
+    idx = np.arange(m, dtype=np.int32)
+    for y0 in range(0, gy, STRIP):             # strips, as in _dist
+        y1 = min(y0 + STRIP, gy)
+        kk = (d2 if key is None else key)[y0:y1]
+        o = np.argsort(kk, axis=2, kind="stable")
+        r = np.take_along_axis(rows[y0:y1], o, 2)
+        d = np.take_along_axis(d2[y0:y1], o, 2)
+        dup = np.zeros(r.shape, bool)
+        for i in range(1, m):
+            dup[:, :, i] = (r[:, :, :i] == r[:, :, i:i + 1]).any(2)
+        o2 = np.argsort(dup.astype(np.int32) * m + idx, axis=2,
+                        kind="stable")[:, :, :k]
+        outr[y0:y1] = np.take_along_axis(r, o2, 2)
+        outd[y0:y1] = np.take_along_axis(d, o2, 2)
+    return outr, outd
 
 
 def warp_field(f: Field, flow, bank: Bank, stride=1):
@@ -615,10 +655,19 @@ def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
     rows = f.rows.reshape(-1, f.k)
     d2 = np.maximum(f.d2.reshape(-1, f.k), 0.0)
     w = _S._softmax_at_perplexity(d2, perplexity)
-    pix = bank.pixels(rows.reshape(-1)).reshape(len(rows), f.k, -1)
-    pn = (pix - pix.mean(2, keepdims=True)) / np.maximum(
-        pix.std(2, keepdims=True), 1e-5)
-    outn = np.einsum("nk,nkd->nd", w.astype(np.float32), pn)
+    # Strip-wise, because (queries, k, p*p*c) is 2 GB at a full frame and
+    # normalising it doubles that. Peak was 6.4 GB and the machine killed
+    # a measurement run; this keeps it flat in frame size.
+    dim = p * p * a.shape[2]
+    outn = np.empty((len(rows), dim), np.float32)
+    chunk = max(1, 2_000_000 // max(f.k * dim, 1))
+    for s0 in range(0, len(rows), chunk):
+        r = rows[s0:s0 + chunk]
+        pix = bank.pixels(r.reshape(-1)).reshape(len(r), f.k, dim)
+        pix -= pix.mean(2, keepdims=True)
+        pix /= np.maximum(pix.std(2, keepdims=True), 1e-5)
+        outn[s0:s0 + chunk] = np.einsum(
+            "nk,nkd->nd", w[s0:s0 + chunk].astype(np.float32), pix)
     rebuilt = outn * sd[:, None] + mu[:, None]
 
     conf = (1.0 / (1.0 + d2.min(1) / max(bank.dim, 1))).astype(np.float32)

@@ -202,6 +202,29 @@ check("and reports what the search cost",
 check("the weighting is perplexity-calibrated, as in synth",
       abs(info["eff_neighbours"] - 4.0) < 0.2, str(info["eff_neighbours"]))
 
+print("\nstriping, which is what keeps memory flat in frame size")
+# The whole-frame version peaked at 6.4 GB on an 854x480 frame and the
+# machine killed the run. These pin the equivalence so the strip size
+# stays a memory knob and never a correctness one.
+rr = nnf.search(Q, bank, k=6, iters=2, seed=0, stride=2).rows
+d_whole = nnf._dist(Q, bank, rr, strip=10 ** 6)
+d_strip = nnf._dist(Q, bank, rr, strip=3)
+check("distances do not depend on the strip size",
+      float(np.abs(d_whole - d_strip).max()) < 1e-4,
+      f"max diff {float(np.abs(d_whole - d_strip).max()):.2e}")
+check("and neither does the field",
+      np.array_equal(nnf.search(Q, bank, k=6, iters=2, seed=0, stride=2).rows,
+                     rr))
+# pixels() is fancy-indexed now, not looped; check it against the loop.
+probe = rr[:4, :4, 0].reshape(-1)
+got = bank.pixels(probe)
+jj, syy, sxx = bank.decode(probe)
+want = np.stack([bank.images[int(a)][int(b):int(b)+p, int(c):int(c)+p, :].ravel()
+                 for a, b, c in zip(jj, syy, sxx)])
+check("vectorised pixel fetch matches the obvious loop",
+      float(np.abs(got - want).max()) < 1e-6,
+      f"max diff {float(np.abs(got - want).max()):.2e}")
+
 print("\ndiversity of the candidate set, which matters more than proximity")
 # A dense bank's exact nearest neighbours are largely each other -- the
 # same spot at one-pixel offsets -- so the softmax averages copies of one
