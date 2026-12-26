@@ -84,7 +84,8 @@ if not fast.available():
           f"\n{'=' * 52}")
     sys.exit(1 if FAIL else 0)
 
-check("the loaded core reports interface 2", fast.version() == 2)
+check("the loaded core reports interface 3", fast.version() == 3)
+check("and exposes the patchmatch kernel", hasattr(fast, "patchmatch"))
 check("library_path points at a file that exists",
       os.path.exists(fast.library_path()))
 try:

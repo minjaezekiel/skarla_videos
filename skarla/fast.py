@@ -31,7 +31,7 @@ from ctypes import POINTER, c_float, c_int, c_size_t, c_uint32
 import numpy as np
 
 __all__ = ["available", "why", "version", "threads", "raster", "raster_depth",
-           "build", "library_path"]
+           "patchmatch", "build", "library_path"]
 
 F32 = POINTER(c_float)
 I32 = POINTER(ctypes.c_int32)
@@ -85,7 +85,7 @@ def _load():
             lib = ctypes.CDLL(path)
             lib.skarla_core_version.restype = c_uint32
             lib.skarla_core_version.argtypes = []
-            if lib.skarla_core_version() != 2:
+            if lib.skarla_core_version() != 3:
                 _WHY = f"{path}: built for a different interface"
                 continue
             lib.skarla_raster.restype = None
@@ -95,6 +95,11 @@ def _load():
             lib.skarla_raster_depth.restype = None
             lib.skarla_raster_depth.argtypes = [F32, F32, F32, F32, c_size_t,
                                                 c_int, F32, c_int]
+            lib.skarla_patchmatch.restype = ctypes.c_uint64
+            lib.skarla_patchmatch.argtypes = [
+                F32, c_size_t, c_int, F32, c_int, c_int, c_int,
+                I32, I32, I32, c_int, I32, F32, c_int, c_int,
+                ctypes.c_uint64]
             lib._skarla_path = path
             _LIB, _WHY = lib, "loaded"
             return lib
@@ -210,6 +215,48 @@ def raster_depth(sx, sy, wz, area, size):
                             depth.ctypes.data_as(F32), c_int(_THREADS))
     del a_sx, a_sy, a_wz, a_ar
     return depth
+
+
+def patchmatch(Z, Q, rows, d2, offs, hp, wp, stride, iters=2, seed=0):
+    """Sequential PatchMatch, improving a seeded field in place.
+
+    The Python path in `nnf.search` is the reference and this is checked
+    against it. What this has that NumPy cannot is the *scan*: Barnes et
+    al.'s algorithm propagates a good match to its neighbour within the
+    same pass, and a vectorised shift necessarily reads the state from
+    before the pass started. Python substitutes jump flooding, which
+    needs a hop ladder and several passes to cover the same ground.
+
+    `rows` and `d2` arrive seeded -- randomly, or carried from the last
+    frame along the flow -- and are rewritten. Returns the number of
+    distance evaluations, which is what `nnf` reports as `checks`.
+
+    Raises if the core is unavailable; callers check `available()` first.
+    """
+    lib = _load()
+    if lib is None:
+        raise RuntimeError(f"the Rust core is not available: {why()}")
+    gy, gx, k = rows.shape
+    n_rows, dim = Z.shape
+    hold = []
+    def ptr(a, dt=np.float32):
+        arr, p = _p(a, dt)
+        hold.append(arr)
+        return p
+    pz, pq = ptr(Z), ptr(Q)
+    po, ph, pw = (ptr(offs, np.int32), ptr(hp, np.int32), ptr(wp, np.int32))
+    if not (rows.flags.c_contiguous and rows.dtype == np.int32):
+        raise ValueError("rows must be a C-contiguous int32 array, written in place")
+    if not (d2.flags.c_contiguous and d2.dtype == np.float32):
+        raise ValueError("d2 must be a C-contiguous float32 array, written in place")
+    n = lib.skarla_patchmatch(
+        pz, c_size_t(int(n_rows)), c_int(int(dim)), pq,
+        c_int(int(gy)), c_int(int(gx)), c_int(int(stride)),
+        po, ph, pw, c_int(len(offs)),
+        rows.ctypes.data_as(I32), d2.ctypes.data_as(F32),
+        c_int(int(k)), c_int(int(iters)), ctypes.c_uint64(int(seed)))
+    del hold
+    return int(n)
 
 
 def build(release=True, quiet=False) -> dict:

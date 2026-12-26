@@ -189,3 +189,81 @@ without installing anything.
 
 `rust/target/` and `skarla/_lib/` are not versioned. The core is built, not
 committed: a binary in the repository is a binary nobody has read.
+
+
+---
+
+## The second kernel: PatchMatch
+
+Added after the aggregation work froze the search parameters. The
+rasteriser is here because NumPy has to materialise every candidate
+pixel; this one is here for a different reason.
+
+PatchMatch's actual algorithm is **sequential**. Barnes et al. scan the
+grid in raster order precisely so that a good match found at one
+position is available to its neighbour immediately, within the same
+pass. NumPy cannot express that: a vectorised shift reads the state from
+before the pass began. So `nnf.py` substitutes jump flooding, which
+propagates in halving hops and needs several passes and a hop ladder to
+cover the ground one scan covers.
+
+In Rust the scan is a loop and the propagation is free. Two further
+things make it quick: the distance is abandoned the moment it exceeds
+the worst candidate already held, which on a converged field is after a
+handful of the 32 dimensions, and the index is a flat slice of `f32` in
+PCA space, so a candidate's descriptor is one contiguous read.
+
+### What it actually bought
+
+Expectations are cheap, so here is the measurement. A 1,309,448-row bank
+at 32 dimensions, a 211x118 query grid, k=12:
+
+| route | secs | d2 vs exact | checks/query |
+|---|---:|---:|---:|
+| python, jump flood x1 | 4.13 | 1.660 | 405 |
+| python, jump flood x2 | 4.95 | 1.507 | 509 |
+| python, jump flood x4 | 7.16 | **1.404** | 714 |
+| rust, scan x1 | 0.17 | 2.296 | 44 |
+| rust, scan x4 | 0.37 | 1.697 | 139 |
+| rust, scan x16 | **1.14** | 1.474 | 521 |
+
+**A pass is not the same unit of work on the two paths**, and reading
+the table by passes gives the wrong answer. A Python pass bundles a
+whole log2(width) hop ladder -- 405 distance evaluations per query. A
+scan pass visits immediate neighbours once: 44. Lined up by evaluations
+instead, the two sit on one curve:
+
+| checks/query | route | d2 vs exact |
+|---:|---|---:|
+| 405 | python x1 | 1.660 |
+| 509 | python x2 | 1.507 |
+| **521** | **rust x16** | **1.474** |
+| 714 | python x4 | 1.404 |
+
+So the scan is not a worse search -- at matched evaluations it is
+marginally ahead. It is a cheaper unit of work, and Rust makes each
+evaluation about four times cheaper again. The premise that a
+sequential scan would be algorithmically superior to jump flooding is
+not supported either; they are equivalent per check, and the win is
+entirely in the constant factor.
+
+`nnf.search` therefore translates the pass count rather than passing it
+through: `iters * ceil(log2(max(gy, gx)))` scans. On the grid above
+that turns `iters=2` into 16, which is the row that matches python x2.
+Because the factor comes from the grid, quality holds as frames widen
+instead of drifting -- a 1080p grid takes 18 scans for the same
+`iters=2`. `core_iters` overrides it outright, which is worth doing on
+warm-seeded video where the previous frame's field has already done
+most of the propagating.
+
+### Why it is off by default
+
+Unlike the rasteriser, this kernel does not reproduce the Python path's
+output -- different search order, different answer. The crate's contract
+is that the library is optional and nothing changes but the clock, and
+silently changing every frame would break it. `nnf.search(..., core=True)`
+asks for it. Diversity constraints (`sep`, `img_cap`) keep the search in
+Python either way, since they live in `_keep_best`.
+
+Version 3 of the ABI adds `skarla_patchmatch`. An older library reports
+version 2, and Python takes its own path and says why.

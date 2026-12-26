@@ -9,7 +9,7 @@ would show up as a plausible-looking wrong texture rather than a crash.
 
 Run: python3 tests/test_nnf.py
 """
-import os, sys, time
+import math, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 
@@ -326,6 +326,85 @@ check("later frames cost less to search than the first",
       f"{infos[0]['checks_per_query']} -> {infos[1]['checks_per_query']}")
 check("a sequence returns one frame per input", len(ys) == 3
       and [i["frame"] for i in infos] == [0, 1, 2])
+
+# --------------------------------------------------------- the Rust scan
+# The kernel runs Barnes et al.'s real sequential scan, which this module
+# cannot express in NumPy. It is optional, so these tests state what they
+# are checking and skip rather than fail when the library is absent --
+# but when it is there, the Python path is the reference and the kernel
+# has to agree with it about what a good match is.
+
+print("\n-- the optional Rust scan --")
+
+from skarla import fast as _F
+
+if not _F.available():
+    print(f"  skip  core unavailable: {_F.why()}")
+else:
+    imgs = [textured(72, 88, seed=s) for s in range(4)]
+    bk = nnf.Bank.build(imgs, patch=8, dim=16, seed=0)
+    qi = textured(72, 88, seed=40)
+    PP, gg = S.patches_of(qi, bk.patch, 2)
+    QQ = bk.project(PP)[0].reshape(gg[0], gg[1], bk.dim).astype(np.float32)
+    _, exd = nnf.brute(QQ.reshape(-1, bk.dim), bk, k=6)
+    best = float(exd[:, 0].mean())
+
+    py = nnf.search(QQ, bk, k=6, iters=2, stride=2, seed=0)
+    ru = nnf.search(QQ, bk, k=6, iters=2, stride=2, seed=0, core=True)
+    check("the kernel is off unless asked for",
+          np.array_equal(nnf.search(QQ, bk, k=6, iters=2, stride=2,
+                                    seed=0).rows, py.rows))
+    check("and is used when it is", ru.checks != py.checks)
+    check("it returns a field of the right shape",
+          ru.rows.shape == py.rows.shape == (gg[0], gg[1], 6))
+    check("its distances are the distances those rows actually have",
+          np.abs(((QQ[:, :, None, :]
+                   - bk.Z[ru.rows.reshape(-1)].reshape(*ru.rows.shape, -1))
+                  ** 2).sum(-1) - ru.d2).max() < 1e-3)
+    check("its candidates are sorted by distance",
+          bool(np.all(np.diff(ru.d2, axis=2) >= -1e-5)))
+    check("and carry no duplicates",
+          all(len(set(r.tolist())) == 6 for r in ru.rows.reshape(-1, 6)))
+    check("every row it returns is inside the bank",
+          int(ru.rows.min()) >= 0 and int(ru.rows.max()) < bk.total)
+    r_ratio, p_ratio = ru.d2[:, :, 0].mean() / best, py.d2[:, :, 0].mean() / best
+    # A pass is not the same unit of work on the two paths: a pass here
+    # bundles a whole log2(width) hop ladder, a scan pass visits
+    # immediate neighbours once. `iters` is translated by that factor,
+    # so the same number asks for the same budget -- which is what these
+    # check, against evaluations rather than passes.
+    check("the kernel translates iters by log2 of the grid",
+          ru.iters == 2 * max(1, math.ceil(math.log2(max(gg)))),
+          f"{ru.iters} scans for iters=2 on a {gg} grid")
+    rc, pc = ru.checks / (gg[0] * gg[1]), py.checks / (gg[0] * gg[1])
+    check("so both paths spend about the same per query",
+          0.7 < rc / pc < 1.4, f"rust {rc:.0f} vs python {pc:.0f} checks")
+    check("and reach about the same quality",
+          abs(r_ratio - p_ratio) < 0.15,
+          f"rust {r_ratio:.3f} vs python {p_ratio:.3f}")
+    check("it is within reach of exact search",
+          r_ratio < 2.0, f"{r_ratio:.3f}x exact")
+    check("more passes never make it worse",
+          nnf.search(QQ, bk, k=6, iters=4, stride=2, seed=0, core=True
+                     ).d2[:, :, 0].mean() <= ru.d2[:, :, 0].mean() + 1e-6)
+    check("core_iters overrides the translation outright",
+          nnf.search(QQ, bk, k=6, iters=2, stride=2, seed=0, core=True,
+                     core_iters=3).iters == 3)
+    # The kernel sorts what it is handed, so a caller cannot trip the
+    # invariant its insertion sort depends on.
+    sh = np.ascontiguousarray(ru.rows[:, :, ::-1], np.int32)
+    sd = np.ascontiguousarray(ru.d2[:, :, ::-1], np.float32)
+    _F.patchmatch(bk.Z, QQ, sh, sd, bk.offset[:-1], bk.hp, bk.wp,
+                  stride=2, iters=1, seed=7)
+    check("it sorts a list handed to it backwards",
+          bool(np.all(np.diff(sd, axis=2) >= -1e-5)))
+    # The diversity rules live in _keep_best, which the kernel does not
+    # run, so asking for them has to keep the search in Python.
+    sp = nnf.search(QQ, bk, k=6, iters=2, stride=2, seed=0, sep=4.0, core=True)
+    check("asking for spatial separation falls back to Python",
+          np.array_equal(sp.rows,
+                         nnf.search(QQ, bk, k=6, iters=2, stride=2, seed=0,
+                                    sep=4.0).rows))
 
 print("\n" + "=" * 52)
 print(f"{PASS} passed, {FAIL} failed")

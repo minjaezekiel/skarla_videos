@@ -321,7 +321,285 @@ pub unsafe extern "C" fn skarla_raster_depth(
 }
 
 /// Build stamp, so Python can report which core it loaded.
+///
+/// 3 added `skarla_patchmatch`. A mismatch is not an error: Python drops
+/// to its own path and says so.
 #[no_mangle]
 pub extern "C" fn skarla_core_version() -> u32 {
-    2
+    3
+}
+
+// ---------------------------------------------------------------- patchmatch
+//
+// The second kernel, and it is here for a different reason than the first.
+// The rasteriser was slow in Python because NumPy had to materialise every
+// candidate pixel. PatchMatch is slow in Python because its actual
+// algorithm is *sequential*: Barnes et al. scan the grid in raster order so
+// that a good match found at one position is available to its neighbour
+// immediately, within the same pass. NumPy cannot express that -- a
+// vectorised shift reads the state from before the pass began -- so the
+// Python path substitutes jump flooding, which propagates in log steps and
+// needs several passes to cover the distance one scan covers.
+//
+// Here the scan is just a loop, and the propagation is free.
+//
+// Two things make it fast beyond that. The distance is abandoned the moment
+// it exceeds the worst candidate already held, which on a converged field
+// is after a handful of the 32 dimensions. And the index is a flat slice of
+// f32 in PCA space, so a candidate's descriptor is one contiguous read.
+//
+// As with the rasteriser: `nnf.py` is the reference, this is checked
+// against it, and if the library is absent nothing changes but the clock.
+
+/// Where a row of the index sits: which image, and where in it.
+struct Layout<'a> {
+    offs: &'a [i32],
+    hp: &'a [i32],
+    wp: &'a [i32],
+}
+
+impl<'a> Layout<'a> {
+    /// Row index to (image, patch row, patch column).
+    fn decode(&self, row: i32) -> (usize, i32, i32) {
+        let mut lo = 0usize;
+        let mut hi = self.offs.len() - 1;
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            if self.offs[mid] <= row { lo = mid } else { hi = mid - 1 }
+        }
+        let r = row - self.offs[lo];
+        (lo, r / self.wp[lo], r % self.wp[lo])
+    }
+
+    /// And back, or -1 if that position is off the edge of that image.
+    fn encode(&self, j: usize, sy: i32, sx: i32) -> i32 {
+        if sy < 0 || sx < 0 || sy >= self.hp[j] || sx >= self.wp[j] {
+            return -1;
+        }
+        self.offs[j] + sy * self.wp[j] + sx
+    }
+}
+
+/// Squared distance, abandoned as soon as it cannot win.
+///
+/// The bound check costs a branch every four dimensions and saves the
+/// other twenty-eight on a candidate that was never going to be kept,
+/// which on a converged field is almost all of them.
+#[inline]
+fn d2_bounded(a: &[f32], b: &[f32], bound: f32) -> f32 {
+    let mut s = 0.0f32;
+    let n = a.len();
+    let mut i = 0;
+    while i + 4 <= n {
+        let d0 = a[i] - b[i];
+        let d1 = a[i + 1] - b[i + 1];
+        let d2 = a[i + 2] - b[i + 2];
+        let d3 = a[i + 3] - b[i + 3];
+        s += d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3;
+        if s >= bound {
+            return s;
+        }
+        i += 4;
+    }
+    while i < n {
+        let d = a[i] - b[i];
+        s += d * d;
+        i += 1;
+    }
+    s
+}
+
+/// Offer a candidate to a query's k-best list, which is kept sorted.
+///
+/// Duplicates are refused rather than demoted: unlike the Python path,
+/// which has to keep a fixed-width array full, here a row that is already
+/// held simply is not a new candidate.
+#[inline]
+fn offer(rows: &mut [i32], d2s: &mut [f32], k: usize, row: i32, d: f32) {
+    if d >= d2s[k - 1] {
+        return;
+    }
+    for i in 0..k {
+        if rows[i] == row {
+            return;
+        }
+    }
+    let mut i = k - 1;
+    while i > 0 && d2s[i - 1] > d {
+        rows[i] = rows[i - 1];
+        d2s[i] = d2s[i - 1];
+        i -= 1;
+    }
+    rows[i] = row;
+    d2s[i] = d;
+}
+
+/// xorshift64*, so the random search is reproducible without a dependency.
+#[inline]
+fn next_rand(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+/// Sequential PatchMatch over a flat, PCA-projected index.
+///
+/// `rows_io` and `d2_io` arrive seeded -- from a random draw, or from the
+/// previous frame's field carried along the flow -- and are improved in
+/// place; they are sorted on entry, so a caller need not. Each pass
+/// alternates direction, so information travels down-right on even passes
+/// and up-left on odd ones.
+///
+/// A pass here is a much smaller unit of work than a pass of the Python
+/// path, which bundles a whole log2(width) hop ladder: measured at 44
+/// distance evaluations per query against 405. Per *evaluation* the two
+/// sit on the same quality curve, with this marginally ahead -- 1.474 at
+/// 521 checks against 1.507 at 509. So callers should scale the pass
+/// count by log2(width), which `nnf.search` does for them.
+///
+/// Returns the number of distance evaluations, which is the honest measure
+/// of what the search cost and is what the Python path reports as `checks`.
+///
+/// # Safety
+/// `z` must be valid for `n_rows * dim` floats and `q` for `gy * gx * dim`;
+/// `offs`, `hp` and `wp` for `n_imgs` each; `rows_io` and `d2_io` for
+/// `gy * gx * k`. Every value in `rows_io` must be a valid row index.
+#[no_mangle]
+pub unsafe extern "C" fn skarla_patchmatch(
+    z: *const f32,
+    n_rows: usize,
+    dim: c_int,
+    q: *const f32,
+    gy: c_int,
+    gx: c_int,
+    stride: c_int,
+    offs: *const i32,
+    hp: *const i32,
+    wp: *const i32,
+    n_imgs: c_int,
+    rows_io: *mut i32,
+    d2_io: *mut f32,
+    k: c_int,
+    iters: c_int,
+    seed: u64,
+) -> u64 {
+    let (dim, gy, gx) = (dim as usize, gy as i64, gx as i64);
+    let (k, stride) = (k as usize, stride);
+    if dim == 0 || k == 0 || gy <= 0 || gx <= 0 || n_rows == 0 {
+        return 0;
+    }
+    let zs = std::slice::from_raw_parts(z, n_rows * dim);
+    let qs = std::slice::from_raw_parts(q, (gy * gx) as usize * dim);
+    let lay = Layout {
+        offs: std::slice::from_raw_parts(offs, n_imgs as usize),
+        hp: std::slice::from_raw_parts(hp, n_imgs as usize),
+        wp: std::slice::from_raw_parts(wp, n_imgs as usize),
+    };
+    let nq = (gy * gx) as usize;
+    let rws = std::slice::from_raw_parts_mut(rows_io, nq * k);
+    let dss = std::slice::from_raw_parts_mut(d2_io, nq * k);
+    let mut state = seed | 1;
+    let mut checks: u64 = 0;
+
+    // Each query's list is kept sorted by insertion from here on, and
+    // `offer` compares a candidate against the last element as the worst
+    // one -- so a list that arrives unsorted silently rejects good
+    // matches. Sorting once here costs nothing against the search and
+    // means no caller can trip over the invariant.
+    for qi in 0..nq {
+        let base = qi * k;
+        for i in 1..k {
+            let (r0, d0) = (rws[base + i], dss[base + i]);
+            let mut j = i;
+            while j > 0 && dss[base + j - 1] > d0 {
+                rws[base + j] = rws[base + j - 1];
+                dss[base + j] = dss[base + j - 1];
+                j -= 1;
+            }
+            rws[base + j] = r0;
+            dss[base + j] = d0;
+        }
+    }
+
+    let span = lay.hp.iter().chain(lay.wp.iter()).copied().max().unwrap_or(1);
+
+    for it in 0..iters as i64 {
+        let fwd = it % 2 == 0;
+        for step in 0..nq as i64 {
+            let idx = if fwd { step } else { nq as i64 - 1 - step };
+            let (y, x) = (idx / gx, idx % gx);
+            let qi = idx as usize * dim;
+            let qv = &qs[qi..qi + dim];
+            let base = idx as usize * k;
+
+            // Propagation. A good match at a neighbour is probably a good
+            // match here, one patch step over -- and because the scan is
+            // sequential, the neighbour was improved earlier in this very
+            // pass rather than in the previous one.
+            let nbrs: [(i64, i64); 2] = if fwd { [(-1, 0), (0, -1)] } else { [(1, 0), (0, 1)] };
+            for (ny, nx) in nbrs {
+                let (py, px) = (y + ny, x + nx);
+                if py < 0 || px < 0 || py >= gy || px >= gx {
+                    continue;
+                }
+                let nb = (py * gx + px) as usize * k;
+                for t in 0..k {
+                    let r = rws[nb + t];
+                    if r < 0 {
+                        continue;
+                    }
+                    let (j, sy, sx) = lay.decode(r);
+                    let cand = lay.encode(j, sy - ny as i32 * stride, sx - nx as i32 * stride);
+                    if cand < 0 {
+                        continue;
+                    }
+                    let ci = cand as usize * dim;
+                    checks += 1;
+                    let d = d2_bounded(qv, &zs[ci..ci + dim], dss[base + k - 1]);
+                    offer(&mut rws[base..base + k], &mut dss[base..base + k], k, cand, d);
+                }
+            }
+
+            // One throw that can land anywhere in the index. Propagation
+            // and the radius ladder below both stay inside the image the
+            // current match came from, so without this the search can
+            // never discover that a different source image is better --
+            // and the bank holds several.
+            {
+                let cand = (next_rand(&mut state) % n_rows as u64) as i32;
+                let ci = cand as usize * dim;
+                checks += 1;
+                let d = d2_bounded(qv, &zs[ci..ci + dim], dss[base + k - 1]);
+                offer(&mut rws[base..base + k], &mut dss[base..base + k], k, cand, d);
+            }
+
+            // Random search, at a radius that halves. The first throws
+            // can land anywhere in the image; the last ones only jitter
+            // the match it already has, which is what refines it.
+            let seed_row = rws[base];
+            if seed_row < 0 {
+                continue;
+            }
+            let (j0, sy0, sx0) = lay.decode(seed_row);
+            let mut rad = span;
+            while rad >= 1 {
+                let r1 = next_rand(&mut state);
+                let dy = (r1 % (2 * rad as u64 + 1)) as i32 - rad;
+                let r2 = next_rand(&mut state);
+                let dx = (r2 % (2 * rad as u64 + 1)) as i32 - rad;
+                let cand = lay.encode(j0, sy0 + dy, sx0 + dx);
+                if cand >= 0 {
+                    let ci = cand as usize * dim;
+                    checks += 1;
+                    let d = d2_bounded(qv, &zs[ci..ci + dim], dss[base + k - 1]);
+                    offer(&mut rws[base..base + k], &mut dss[base..base + k], k, cand, d);
+                }
+                rad /= 2;
+            }
+        }
+    }
+    checks
 }

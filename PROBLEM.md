@@ -242,6 +242,20 @@ wavelet statistics, which is both a metric and a synthesis method.
 
 ---
 
+## Problem 3 — speed — **largely closed, and not by the thing expected**
+
+> Two measurements closed most of this, and neither was the Rust kernel
+> that was planned for it. Stride 4 instead of stride 2 is five times
+> faster *and* better (see "Problem 1 and 6"), because the overlap it
+> removes was destroying the output's high frequencies. The kernel adds
+> about six times on top of that, but it is a faster implementation
+> rather than a smarter search -- a pass of its sequential scan finds
+> less than a pass of jump flooding, which the measurement in RUST.md
+> sets out. It is therefore opt-in: `nnf.search(..., core=True)`.
+>
+> Together: an 854x480 frame went from 36.1 s to about 2 s in pure
+> NumPy, and under a second with the kernel.
+
 ## Problem 3 — speed
 
 **Statement.** Exact k-NN is O(N) per query and every pixel is a query.

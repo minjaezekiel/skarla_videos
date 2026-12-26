@@ -48,6 +48,7 @@ number rather than a hope.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field as _field
 
 import numpy as np
@@ -384,14 +385,69 @@ def warp_field(f: Field, flow, bank: Bank, stride=1):
                  grid=f.grid, stride=stride)
 
 
+def _fast_ok():
+    """Is the Rust core loadable? Cached, and never fatal."""
+    global _FAST
+    if _FAST is None:
+        try:
+            from . import fast as _F
+            _FAST = bool(_F.available())
+        except Exception:
+            _FAST = False
+    return _FAST
+
+
+_FAST = None
+
+
 def search(Q, bank: Bank, k=12, iters=4, seed=0, warm: Field = None,
-           lam=0.0, stride=1, grid=None, radius=None, sep=0.0, img_cap=0):
+           lam=0.0, stride=1, grid=None, radius=None, sep=0.0, img_cap=0,
+           core=False, core_iters=None):
     """PatchMatch over the bank. Returns a `Field`.
 
     `Q` is the projected query patches, shaped (gy, gx, d).
     `warm` is the previous frame's field, already warped -- its
     candidates are seeded and given a `lam` discount, in units of the
     mean distance, so a surface holds its texture unless beaten clearly.
+
+    `core=True` hands the search to the Rust kernel, which runs Barnes
+    et al.'s actual sequential scan: a match found at one position is
+    available to its neighbour within the same pass. This code cannot do
+    that -- a vectorised shift reads the state from before the pass
+    began -- so it substitutes jump flooding instead.
+
+    **A pass means different things on the two paths, and `iters` is
+    translated so callers need not care.** A pass here bundles a whole
+    log2(width) hop ladder; a pass of the scan visits immediate
+    neighbours once. Measured on a 1.3M-row bank with a 211x118 grid,
+    that is 405 distance evaluations per query against 44. Lined up by
+    evaluations rather than passes, the two are on one curve:
+
+        checks/q   route       d2 vs exact   secs
+           405     python x1      1.660      4.13
+           509     python x2      1.507      4.95
+           521     rust x16       1.474      1.14
+           714     python x4      1.404      7.16
+
+    So the scan is not a worse search -- at matched evaluations it is
+    marginally ahead -- it is a cheaper unit of work, and Rust makes
+    each evaluation about four times cheaper again. Hence the
+    translation: `iters * ceil(log2(max(gy, gx)))` scans, which predicts
+    rust x16 for `iters=2` on this grid and is what the table shows.
+    Because it goes by the grid, quality holds as frames get wider
+    instead of drifting: a 1080p grid takes 18 scans for the same
+    `iters=2`. Pass `core_iters` to set the scan count outright, which
+    is worth doing on warm-seeded video, where the previous frame's
+    field has already done most of the propagating.
+
+    **It is off by default** because it does not reproduce this path's
+    results -- a different search order finds a different answer -- and
+    the crate's contract is that the library is optional and nothing
+    changes but the clock. Turning it on by default would quietly change
+    every output.
+
+    `sep` or `img_cap` keep the whole search here regardless, since
+    those constraints live in `_keep_best`.
     """
     Q = np.asarray(Q, np.float32)
     gy, gx, d = Q.shape
@@ -415,6 +471,28 @@ def search(Q, bank: Bank, k=12, iters=4, seed=0, warm: Field = None,
             np.concatenate([d2, wd], 2), k,
             key=np.concatenate([d2, wk], 2), bank=bank, sep=sep,
             img_cap=img_cap)
+
+    if (core and sep <= 0.0 and img_cap <= 0 and radius is None
+            and _fast_ok()):
+        from . import fast as _F
+        # The kernel keeps each query's list sorted by insertion, so it
+        # has to be handed one that already is. The random seeding above
+        # does not sort, and an unsorted list makes the kernel compare
+        # every candidate against an arbitrary element instead of the
+        # worst one -- which silently rejects good matches.
+        o = np.argsort(d2, axis=2)
+        r = np.ascontiguousarray(np.take_along_axis(rows, o, 2), np.int32)
+        dd = np.ascontiguousarray(np.take_along_axis(d2, o, 2), np.float32)
+        if core_iters is None:
+            rounds = max(1, int(math.ceil(math.log2(max(gy, gx, 2)))))
+            scans = max(1, int(iters)) * rounds
+        else:
+            scans = max(1, int(core_iters))
+        checks += _F.patchmatch(bank.Z, Q, r, dd, bank.offset[:-1],
+                                bank.hp, bank.wp, stride=int(stride),
+                                iters=scans, seed=int(seed) + 1)
+        return Field(rows=r.astype(np.int64), d2=dd, grid=(gy, gx),
+                     stride=int(stride), iters=scans, checks=int(checks))
 
     mx = int(max(bank.hp.max(), bank.wp.max()))
     rad0 = int(radius if radius else mx)
