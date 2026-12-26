@@ -247,7 +247,8 @@ class Material:
     rim_color: tuple | str = "#ffffff"
     emissive: float = 0.0
     toon: int = 0                         # >0 quantises diffuse into N bands
-    texture: object = None                # fn(p_world (K,3), n (K,3), uv) -> (K,3) 0..1
+    texture: object = None                # fn(p_world (K,3), n (K,3)) -> (K,3) albedo multiplier
+    surface: object = None                # fn(p_world (K,3), n (K,3)) -> materials.Surface
     ambient: float = 1.0
     double_sided: bool = False
 
@@ -379,12 +380,58 @@ def _shade(stage, mat, p_world, n, view_dir):
         tex = np.asarray(mat.texture(p_world, n), np.float32)
         base = base * np.clip(tex, 0, 4)
 
+    # A procedural material answers for more than colour. Roughness and
+    # metalness vary per pixel and the normal may be perturbed, so all three
+    # are resolved here, before any lighting, and the scalars on Material
+    # become their defaults rather than the whole story. A material without
+    # a surface takes the path below exactly as it always did.
+    shin, spec_amt, spec_tint, diffuse = mat.shininess, mat.specular, 1.0, 1.0
+    if mat.surface is not None:
+        surf = mat.surface(p_world, n)
+        base = base * np.clip(np.asarray(surf.albedo, np.float32), 0, 1)
+        if surf.normal is not None:
+            n = np.asarray(surf.normal, np.float32)
+        rough = np.clip(np.asarray(surf.roughness, np.float32), 0.02, 1.0)
+        # Roughness to a Blinn-Phong exponent. Bounded at both ends on
+        # purpose: an unbounded exponent gives a highlight narrower than a
+        # pixel, which aliases into sparkle instead of reading as polish.
+        shin = np.exp2(1.0 + 10.0 * (1.0 - rough))
+        metal = (np.zeros_like(rough) if surf.metal is None
+                 else np.clip(np.asarray(surf.metal, np.float32), 0, 1))
+        # Metals have no diffuse and tint their reflection; dielectrics
+        # reflect about 4% of incident light, untinted. That one difference
+        # is what separates brass from a brass-coloured plastic.
+        diffuse = 1.0 - metal
+        spec_tint = (1.0 - metal) + metal * base
+        f0 = 0.04 * (1.0 - metal) + metal
+        spec_amt = mat.specular * 4.0 * f0
+
     # Hemisphere ambient: sky above, bounce below. A cheap stand-in for GI.
     sky = np.asarray(_c.parse(stage.ambient)[:3], np.float32) / 255.0
     gnd = np.asarray(_c.parse(stage.ground)[:3], np.float32) / 255.0
     hemi = 0.5 + 0.5 * n[:, 1:2]
     amb = (gnd[None, :] + (sky - gnd)[None, :] * hemi) * stage.ambient_strength * mat.ambient
-    out = base * amb
+    out = base * amb * diffuse
+
+    if mat.surface is not None:
+        # A metal has no diffuse, and if nothing takes its place a metal
+        # renders black: what you see in brass is the room, tinted by the
+        # brass. So the same hemisphere is sampled again along the mirror
+        # direction rather than the normal, tinted by the reflectance and
+        # dulled by roughness. It is not a cubemap, but it is the term
+        # whose absence makes metal look like charcoal.
+        refl = normalize(2.0 * (n * view_dir).sum(1, keepdims=True) * n
+                         - view_dir)
+        if stage.sky is not None:
+            env = sky_color(stage, refl)
+        else:
+            hemi_r = 0.5 + 0.5 * refl[:, 1:2]
+            env = gnd[None, :] + (sky - gnd)[None, :] * hemi_r
+        # Not scaled by ambient_strength: that constant stands in for
+        # cosine-weighted irradiance, which is the right quantity for a
+        # diffuse surface and the wrong one for a mirror. A mirror reflects
+        # radiance, so it reflects whatever the sky actually is.
+        out = out + env * spec_tint * f0 * (1.0 - rough * 0.65) * mat.ambient
 
     maps = getattr(stage, "_shadow_maps", None) or [None] * len(stage.lights)
     for li, L in enumerate(stage.lights):
@@ -407,12 +454,20 @@ def _shade(stage, mat, p_world, n, view_dir):
         ndl = np.clip((n * ldir).sum(1, keepdims=True), 0, 1)
         if mat.toon > 0:
             ndl = np.ceil(ndl * mat.toon) / mat.toon      # cel banding
-        out = out + base * lc * ndl * atten * shadow
+        out = out + base * lc * ndl * atten * shadow * diffuse
 
         if mat.specular > 0:
             h = normalize(ldir + view_dir)
             ndh = np.clip((n * h).sum(1, keepdims=True), 0, 1)
-            spec = np.power(ndh, mat.shininess) * mat.specular
+            if mat.surface is None:
+                spec = np.power(ndh, shin) * spec_amt
+            else:
+                # Narrowing the lobe without brightening it would make a
+                # polished surface darker than a rough one, which is
+                # backwards: the energy goes into a smaller spot, it does
+                # not go away.
+                spec = (np.power(ndh, shin) * spec_amt
+                        * (shin + 8.0) / 8.0 * spec_tint)
             if mat.toon > 0:
                 spec = (spec > 0.35).astype(np.float32) * mat.specular
             out = out + lc * spec * atten * shadow

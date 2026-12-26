@@ -76,6 +76,7 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Composable assets** | `assets/` | an enumerable, fittable manifest of parametric geometry and camera moves, so a model composes instead of authoring polygons |
 | **Imported geometry** | `meshio.py` | OBJ/MTL, glTF 2.0 and GLB, because a believable human is modelled or scanned, never derived |
 | **Keying and compositing** | `key.py` | mattes, edge unmixing and a linear-light compositor, because a composite gives itself away at the edge |
+| **Materials** | `materials.py` | fourteen procedural surfaces answering with roughness and metalness, not colour, because gloss is what separates a render from a photograph |
 | **Polygonisation** | `sdf.mesh()` | surface nets from a distance field to triangles: organic form without seams |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
 | Audio synthesis | `audio.py` | oscillators, ADSR, filters, delay, reverb, limiter |
@@ -116,7 +117,8 @@ mapping (PCF + normal-offset bias), sky and atmosphere, motion blur (shutter
 integral over `Scene.render_time`), and 2D character rigging (`puppet.py`).
 The timeline, long the single biggest gap, is **done** as well — see
 [TIMELINE.md](TIMELINE.md) — along with the composable asset library
-([ASSETS.md](ASSETS.md)) and keying and compositing ([KEY.md](KEY.md)).
+([ASSETS.md](ASSETS.md)), keying and compositing ([KEY.md](KEY.md))
+and the procedural material library ([MATERIALS.md](MATERIALS.md)).
 
 | # | feature | why | difficulty |
 |---|---|---|---|

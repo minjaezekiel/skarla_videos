@@ -373,6 +373,33 @@ def cmd_key(args):
     return 0 if rep["ok"] else 1
 
 
+def cmd_materials(args):
+    """List, describe or preview the procedural material library."""
+    from . import materials
+    if args.preview:
+        img = (materials.preview(args.name, 320, 320) if args.name
+               else materials.sheet(tag=args.tag, cell=240, cols=5, ss=1))
+        img.save(args.preview)
+        print(f"wrote {args.preview}")
+        return 0
+    if args.name:
+        try:
+            print(materials.describe(args.name))
+        except KeyError as e:
+            print(e)
+            return 1
+        sp = materials.space(args.name)
+        if sp:
+            print("  fittable: " + ", ".join(sorted(sp)))
+        return 0
+    for n in materials.names():
+        spec = materials.REGISTRY[n]
+        if args.tag and args.tag not in spec.tags:
+            continue
+        print(f"  {n:<10} {spec.doc[:64]}")
+    return 0
+
+
 def cmd_assets(args):
     """List, describe or preview the parametric asset catalogue."""
     from . import assets
@@ -793,6 +820,14 @@ def build_parser():
     asp.add_argument("--preview", metavar="FILE.png",
                      help="render it, or the whole sheet, to an image")
     asp.set_defaults(fn=cmd_assets, attr=None, duration=None, fps=None, ss=None)
+
+    mt = sub.add_parser("materials", help="the procedural material library")
+    mt.add_argument("name", nargs="?", help="one material, in detail")
+    mt.add_argument("--tag", help="only materials with this tag")
+    mt.add_argument("--preview", metavar="FILE.png",
+                    help="render it, or the whole sheet, to an image")
+    mt.set_defaults(fn=cmd_materials, attr=None, duration=None, fps=None,
+                    ss=None)
 
     ms = sub.add_parser("mesh", help="inspect or convert an .obj/.gltf/.glb")
     ms.add_argument("path")

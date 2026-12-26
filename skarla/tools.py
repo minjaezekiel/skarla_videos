@@ -1174,6 +1174,54 @@ def t_preview_asset(name=None, tag=None, params=None, output=None,
     return _img(img)
 
 
+@tool("material_catalog", "List every procedural material -- wood, marble, "
+      "granite, concrete, brick, tile, metal, rust, fabric, leather, "
+      "foliage, sand, water, plastic -- with each parameter, its default, "
+      "its range and its units. Call this before inventing a colour: a "
+      "material here carries roughness, metalness and surface relief, which "
+      "is most of what separates a render from a photograph. Colour alone "
+      "makes everything look like painted plastic.",
+      S(tag=STR, name=STR, text=BOOL))
+def t_material_catalog(tag=None, name=None, text=False):
+    from . import materials
+    if name:
+        try:
+            return _txt(materials.describe(name) if text
+                        else {name: materials.catalog()[name]})
+        except KeyError as e:
+            return _txt(str(e))
+    cat = materials.catalog()
+    if tag:
+        cat = {k: v for k, v in cat.items() if tag in v["tags"]}
+    if text:
+        return _txt("\n\n".join(materials.describe(n) for n in sorted(cat)))
+    return _txt({"materials": cat,
+                 "note": "pass one to render_scene_assets as "
+                         "material={'name': 'wood', 'species': 'oak'}, or "
+                         "see them with preview_material"})
+
+
+@tool("preview_material", "Render one material, or the whole library as a "
+      "labelled contact sheet, so you can SEE what a name means. Each cell "
+      "shows a sphere, for how the material takes light, on a floor of the "
+      "same material, for how the pattern runs flat. Costs one small render.",
+      S(name=STR, tag=STR, params={"type": "object"}, output=STR,
+        cell=INT, cols=INT), returns_image=True)
+def t_preview_material(name=None, tag=None, params=None, output=None,
+                       cell=220, cols=5):
+    from . import materials
+    try:
+        img = (materials.preview(name, int(cell), int(cell),
+                                 **(params or {})) if name
+               else materials.sheet(tag=tag, cell=int(cell),
+                                    cols=int(cols), ss=1))
+    except (KeyError, TypeError, ValueError) as e:
+        return _txt({"rendered": False, "error": str(e)})
+    if output:
+        img.save(_path(output))
+    return _img(img)
+
+
 @tool("import_mesh", "Load a 3D model from this machine -- .obj, .gltf or "
       ".glb -- and use it like any built-in asset. THIS is how you get a "
       "realistic human, animal or vehicle: real geometry from a scan, a "
@@ -1234,6 +1282,15 @@ def t_render_scene_assets(placements=None, camera=None, output=None,
         except (KeyError, ValueError, OSError) as e:
             return _txt({"rendered": False,
                          "error": f"placement {i}: {e}"})
+        if pl.get("material"):
+            from . import materials
+            spec = dict(pl["material"])
+            try:
+                materials.apply(a, spec.pop("name", ""),
+                                parts=spec.pop("parts", None), **spec)
+            except (KeyError, TypeError) as e:
+                return _txt({"rendered": False,
+                             "error": f"placement {i} material: {e}"})
         at = list(pl.get("at") or (0.0, 0.0, 0.0))
         if pl.get("on_ground") and ground_asset is not None:
             at = list(ground_asset.on(at[0], at[2], default=0.0))

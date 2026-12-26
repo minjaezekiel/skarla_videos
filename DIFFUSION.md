@@ -138,16 +138,22 @@ unmix makes the edge worse (0.056 → 0.085). `quality()` scores a key in
 numbers and names the worst fault, so an agent can check its own composite.
 See [KEY.md](KEY.md).
 
-### 4. Procedural material library — roadmap
+### 4. Procedural material library — **built**
 
-A curated, parameterised set — wood, marble, metal, fabric, concrete, foliage
-— built from `noise.py` and the BRDFs in `three.py`. This is what replaces the
-diffusion model's *material* knowledge specifically, as distinct from its
-compositional knowledge.
+`skarla/materials.py`: fourteen materials — wood, marble, granite,
+concrete, brick, tile, metal, rust, fabric, leather, foliage, sand, water,
+plastic — each a function of world position and surface normal, so there
+are no UVs to unwrap and no texture resolution.
 
-Architecture: `skarla/materials.py` — each material a function
-`(u, v, params) -> (albedo, roughness, normal, height)`, sampled by the
-rasteriser; plus `preview_sheet()` to see all of them at once.
+The plan said `(u, v, params) -> (albedo, roughness, normal, height)`. What
+it missed is that the renderer could not *read* roughness: gloss was one
+scalar per material, so a procedural surface could only tint. Three terms
+were added to `three._shade` — roughness as a per-pixel Blinn-Phong
+exponent with energy normalisation, metalness splitting diffuse from a
+tinted specular, and an environment reflection along the mirror direction,
+without which every metal renders black. `rust` is the material that proves
+the metalness channel is not a per-material flag: where the oxide is, the
+metal has stopped being metal. See [MATERIALS.md](MATERIALS.md).
 
 ### 5. Composable asset library — **built**
 

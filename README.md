@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 1602 assertions, 20 suites
+python3 tests/run_all.py                 # 1716 assertions, 21 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -387,6 +387,44 @@ polygonisation from a distance field to triangles, verified against
 closed-form volumes (unit sphere to 0.0% at resolution 128). See
 [ASSETS.md](ASSETS.md).
 
+## What a thing is made of
+
+`materials.py` is the layer that replaces a diffusion model's *material*
+knowledge, as distinct from its compositional knowledge. A model that can
+place a chair still has to say what the chair is made of, and "oak" is not
+a colour.
+
+```python
+mat = materials.make("wood", species="oak", scale=0.4)
+materials.apply(barrel, "rust", coverage=0.7)
+```
+
+Fourteen of them — wood, marble, granite, concrete, brick, tile, metal,
+rust, fabric, leather, foliage, sand, water, plastic — each a function of
+world position and surface normal, so there is nothing to unwrap, no seam,
+no pole and no texture resolution.
+
+The point is that a material answers with **roughness and metalness, not
+just colour**. Before this, gloss was one number per material, which is the
+single reason CG surfaces look painted: in an oak plank the hard latewood
+band takes a better polish than the soft early wood beside it, and the
+grout between tiles is not glazed at all. The renderer now reads all of it
+per pixel. On a chrome sphere, highlight peak against roughness:
+
+| roughness | 0.03 | 0.30 | 0.90 |
+|---|---|---|---|
+| peak brightness | 214.4 | 36.6 | 1.8 |
+| share of frame lit | 0.13% | 0.58% | 3.30% |
+
+Metalness had to be per-pixel too, and `rust` is why: where the oxide is,
+the metal has **stopped being metal**, so the specular stops being tinted
+and the diffuse comes back. One roughness map cannot say that.
+
+Like the assets, the library is enumerable — every parameter has a default,
+a range in real units and a line of documentation — so a material can be
+*fitted to a reference photograph* by the same solver. See
+[MATERIALS.md](MATERIALS.md).
+
 ## Putting two images together without saying so
 
 A composite gives itself away at the edge. `key.py` pulls the matte, recovers
@@ -520,6 +558,7 @@ skarla/
   assets/      parametric trees, buildings, props, figures, camera moves
   meshio.py    import real geometry: OBJ/MTL, glTF 2.0, GLB
   key.py       chroma/luma/difference mattes, edge unmix, linear composite
+  materials.py fourteen procedural surfaces: albedo, roughness, metal, relief
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
   ingest.py    decode, style profiles, scaffolding, matching, autotune
@@ -528,7 +567,7 @@ skarla/
   mcp_server.py / ollama_agent.py     transports
   codec/       apng.py  gif.py  ffmpeg.py
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         1602 assertions, no test framework needed
+tests/         1716 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 
