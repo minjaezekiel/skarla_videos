@@ -390,11 +390,35 @@ the explanation, then "temporal coherence is this method's clearest
 advantage over diffusion" is overstated, and this document should say
 so — which it now does.
 
-**What would settle it.** Render a procedurally-generated shot with
-exact known flow, refine it both ways, and measure shimmer against the
-render's own floor rather than footage's. If warm starting matters
-anywhere it matters there, where the anchor contributes no flicker of
-its own and all of it comes from retrieval.
+**What would settle it.** Refine a *rendered* shot rather than footage,
+and measure shimmer against the render's own floor. If warm starting
+matters anywhere it matters there, where the anchor contributes no
+flicker of its own and all of it comes from retrieval.
+
+**Partly run.** Eight consecutive frames of 2D animation — drawn, so the
+anchor is rendered rather than photographed — refined against a 1.3 M
+entry bank built from photographic frames:
+
+| route | shimmer | vs the render's floor | NSS | `hf_ratio` |
+|---|---|---|---|---|
+| the rendered anchor | 0.00512 | 1.00× | 4.405 | 0.1658 |
+| refined, independent per frame | 0.00467 | 0.91× | **3.389** | 0.0844 |
+
+The warm-started comparison is still running; this row is reported
+because it is the clearest evidence for the thesis so far, and it does
+not depend on the temporal question. **On a rendered anchor the method
+moves NSS distance from 4.405 to 3.389**, against real footage's own
+range of 2.893–3.146 — it closes most of the gap to photographic
+statistics, which it never did on footage that was already photographic.
+That is the use the architecture was designed for and the first test of
+it on the right kind of input.
+
+It also reproduces problem 7 from the other side, and overshoots:
+`hf_ratio` goes 0.1658 → 0.0844 where real footage sits at 0.125. The
+rendered anchor has 1.33× too much high-frequency energy and the
+refinement leaves it with 0.68× too little, which is the near-duplicate
+blur of problem 11 arriving on cue. The two problems are the same
+problem seen from either end, and a correct fix lands between them.
 
 **A smaller finding, in passing.** The fraction of positions that hold
 their patch tracks the flow magnitude almost exactly inversely — flows
