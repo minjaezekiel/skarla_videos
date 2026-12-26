@@ -660,7 +660,8 @@ def accuracy(Q, bank: Bank, f: Field, samples=256, seed=0):
 def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
            perplexity=4.0, warm: Field = None, lam=0.0, vp=0.0, cap=2.0,
            keep=2.0, gain=1.0, flow=None, prev: Field = None, sep=0.0,
-           img_cap=0, post_sep=0.0, jitter=0.0):
+           img_cap=0, post_sep=0.0, jitter=0.0, gamma=None, mu_scale=0.5,
+           feather=0.0):
     """One retrieval pass over an image, using PatchMatch for the search.
 
     Same mathematics as `synth.detail_step` -- normalised matching,
@@ -668,6 +669,32 @@ def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
     anchor -- with the exhaustive k-NN replaced by a field. Returns
     `(image, info, field)`; pass the field back as `prev` next frame,
     with that frame's `flow`, and the surfaces keep their texture.
+
+    **Use `stride=4`.** The default of 1 is there for compatibility and
+    it is the worst setting measured. At patch 12 and stride 2 every
+    output pixel is the mean of 36 overlapping patch opinions, and that
+    averaging -- not the search, and not the anchor's spectrum -- is
+    what destroys the output's high frequencies. A sweep over five
+    frames of two kinds of content:
+
+        stride   2     4     6     8    10    12
+        top octave, as a share of the reference's
+                0.11  0.26  0.33  0.52  0.54  0.60
+        hf_ratio on 2D animation (reference 0.118)
+               0.058 0.123 0.161 0.203 0.199 0.210
+
+    Stride 4 lands on the reference's `hf_ratio` on both content types,
+    is the best setting on the natural-scene distance for textured
+    frames at every value of MSCN's variance floor, and runs about five
+    times faster than stride 2. Larger strides score better still on
+    that distance for some content, but push `hf_ratio` to 1.7x the
+    reference, and the distance is the instrument that has twice been
+    wrong here -- so a direct spectral measurement with a known target
+    gets the casting vote.
+
+    `feather` and `gamma` both help textured content and hurt flat
+    content, so both default to off. See their notes in
+    `synth._unpatch_weighted`.
     """
     from . import synth as _S
 
@@ -743,7 +770,8 @@ def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
     conf = (1.0 / (1.0 + d2.min(1) / max(bank.dim, 1))).astype(np.float32)
     st = {}
     got = _S._unpatch_weighted(rebuilt, conf, grid, a.shape, p, stride,
-                               vp=vp, cap=cap, stats=st)
+                               vp=vp, cap=cap, stats=st, gamma=gamma,
+                               mu_scale=mu_scale, feather=feather)
     base = _S._lowpass(a, keep)
     hi = (got - _S._lowpass(got, keep)) * gain
     y = np.clip(base + hi, 0.0, 1.0)

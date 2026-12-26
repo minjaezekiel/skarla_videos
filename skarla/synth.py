@@ -666,7 +666,8 @@ def detail_step(x, index: PatchIndex, sigma: float, k=12, stride=1,
 
 
 def _unpatch_weighted(flat, conf, grid, shape, p, stride=1, vp=0.0,
-                      cap=4.0, stats=None):
+                      cap=4.0, stats=None, gamma=None, mu_scale=0.5,
+                      feather=0.0):
     """Overlap-average, weighted by how good each patch's match was.
 
     With `vp` above zero this is **variance-preserving blending** (Heitz
@@ -698,6 +699,33 @@ def _unpatch_weighted(flat, conf, grid, shape, p, stride=1, vp=0.0,
     shrinkage is less than sqrt(n_eff). The factor is therefore an upper
     bound, `vp` interpolates toward it (1.0 = full), and `cap` bounds it.
     `stats` collects the factor actually applied, for the record.
+
+    `gamma`, when given, replaces that linear interpolation with the
+    better-motivated form
+
+        f = n_eff ** gamma
+
+    where 0 is a plain average and 0.5 is the independence assumption in
+    full. Correlated estimates sit in between, and unlike `vp` this
+    parameterises the thing that is actually uncertain -- how much the
+    averaging shrank the variance -- rather than how far to walk toward a
+    bound known to be wrong. `gamma` takes precedence over `vp`.
+
+    `feather` tapers each patch's contribution toward its own edges with
+    a raised cosine, instead of weighting every pixel of a patch by the
+    same confidence. It exists for the *low*-overlap regime: at stride 8
+    only about 2.25 patches cover a pixel, so a patch's edge is often a
+    visible discontinuity with nothing averaged over it, and natural-scene
+    statistics penalise an artificial step edge immediately. The window
+    is `(1 - feather) + feather * hann2d`, so 0 is the flat weighting and
+    1 is a full Hann; it never reaches zero, because a weight of zero
+    where only one patch covers a pixel would leave a hole.
+
+    `mu_scale` sets the low-pass radius, as a fraction of the patch, that
+    divides "the local mean averaging got right" from the deviation being
+    rescaled. The default p/2 is wide enough to leave chroma structure
+    inside the rescaled band, which is where the colour drift in the
+    first measurement came from; smaller values protect colour.
     """
     h, w, c = shape
     out = np.zeros((h, w, c), np.float64)
@@ -706,22 +734,34 @@ def _unpatch_weighted(flat, conf, grid, shape, p, stride=1, vp=0.0,
     gy, gx = grid
     blk = flat.reshape(gy, gx, p, p, c)
     cw = (conf.reshape(gy, gx)[:, :, None] + 1e-3).astype(np.float64)
+    if feather > 0.0:
+        t = 0.5 - 0.5 * np.cos(2.0 * np.pi * (np.arange(p) + 0.5) / p)
+        win = (1.0 - float(feather)) + float(feather) * np.outer(t, t)
+    else:
+        win = None
     for dy in range(p):
         for dx in range(p):
             ys = slice(dy, dy + (gy - 1) * stride + 1, stride)
             xs = slice(dx, dx + (gx - 1) * stride + 1, stride)
-            out[ys, xs] += blk[:, :, dy, dx, :] * cw
-            den[ys, xs] += cw
-            sw2[ys, xs] += cw * cw
+            wgt = cw if win is None else cw * win[dy, dx]
+            out[ys, xs] += blk[:, :, dy, dx, :] * wgt
+            den[ys, xs] += wgt
+            sw2[ys, xs] += wgt * wgt
     den = np.maximum(den, 1e-9)
     m = out / den
-    if vp <= 0.0:
+    if gamma is None and vp <= 0.0:
         return m.astype(np.float32)
     n_eff = (den * den) / np.maximum(sw2, 1e-12)          # >= 1 everywhere
-    f = np.sqrt(np.maximum(n_eff, 1.0))
-    f = 1.0 + float(vp) * (f - 1.0)
+    n_eff = np.maximum(n_eff, 1.0)
+    if gamma is not None:
+        if float(gamma) < 0.0:
+            raise ValueError("gamma must be >= 0")
+        f = np.power(n_eff, float(gamma))
+    else:
+        f = 1.0 + float(vp) * (np.sqrt(n_eff) - 1.0)
     f = np.minimum(f, float(cap))
-    mu = _lowpass(m.astype(np.float32), max(1.0, p / 2.0)).astype(np.float64)
+    mu = _lowpass(m.astype(np.float32),
+                  max(1.0, p * float(mu_scale))).astype(np.float64)
     if stats is not None:
         stats["vp_factor"] = float(f.mean())
         stats["n_eff_patches"] = float(n_eff.mean())

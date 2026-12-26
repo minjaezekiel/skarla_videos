@@ -212,6 +212,49 @@ check("a fitted image and an unseen sibling score about the same",
 check("and both are far better than grain",
       max(din, dout) < nss.distance(grainy(held, 0.15), model))
 
+# ------------------------------------------------------- the instrument
+# Twice now a finding here turned out to be a property of the metric's
+# own constants rather than of any picture: a rank-deficient covariance,
+# and a 6.22x score change that came from MSCN's variance floor. Both
+# were invisible until someone varied the constant. So the suite varies
+# them.
+
+print("\n-- the metric does not depend on its own constants --")
+
+ref = [textured(seed=s) for s in range(10)]
+cand = textured(seed=50)
+soft = _blur(cand, 2.0) if "_blur" in dir() else cand
+orig = nss.C1
+scores = []
+for c in (nss.C1, 0.01, 0.03):
+    nss.C1 = c
+    m = nss.fit(ref)
+    scores.append((nss.distance(cand, m, mode="mean"),
+                   nss.distance(grainy(cand, 0.15), m, mode="mean")))
+nss.C1 = orig
+check("grain still loses at every MSCN variance floor",
+      all(a < b for a, b in scores),
+      " ".join(f"{a:.2f}<{b:.2f}" for a, b in scores))
+ratios = [b / max(a, 1e-9) for a, b in scores]
+check("and the margin does not swing with the floor",
+      max(ratios) / max(min(ratios), 1e-9) < 4.0,
+      " ".join(f"{r:.2f}x" for r in ratios))
+
+m = nss.fit(ref)
+check("fit records the contrast peak it selected against", m.peak > 0.0)
+check("and every candidate is held to that same bar, not its own",
+      nss.blocks_for(cand, m)
+      == len(nss.block_features(cand, scales=m.scales, block=m.block,
+                                floor=m.floor, peak=m.peak)))
+flat = np.full((192, 256, 3), 0.5, np.float32)
+flat[:96] = 0.52
+check("a nearly flat image keeps few blocks",
+      nss.blocks_for(flat, m) < nss.blocks_for(cand, m),
+      f"flat {nss.blocks_for(flat, m)} vs textured {nss.blocks_for(cand, m)}")
+check("floor=0 restores the old selection",
+      nss.blocks_for(flat, nss.fit(ref, floor=0.0))
+      >= nss.blocks_for(flat, m))
+
 print("\n" + "=" * 52)
 print(f"{PASS} passed, {FAIL} failed")
 print("=" * 52)

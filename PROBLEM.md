@@ -69,7 +69,14 @@ consequence, the ones actually worth money.
 
 ---
 
-## Problem 1 — averaging is still the dominant blur
+## Problem 1 — averaging is still the dominant blur — **solved, by not averaging**
+
+> Resolved below, under "Problem 1 and 6". The fix was not a better
+> blend; it was stride 4 instead of stride 2, which removes three
+> quarters of the overlap. Everything in this section describing
+> attempts to *restore* the lost energy is kept because all of them
+> failed in the same instructive way.
+
 
 **Statement.** Each output pixel is a weighted mean of up to p² patch
 opinions (144 at p=12). Even with perfectly sharp retrievals, a mean of
@@ -499,6 +506,136 @@ architecture, with a guide channel and temporal constraints.
 
 ---
 
+## Problem 1 and 6 — **found: it is the overlap, and the instrument**
+
+The 2x2 in problem 7 showed the output's spectrum owes nothing to the
+anchor's, so the loss had to be happening during assembly. Assembly
+averages twice: spatially, where at patch 12 and stride 2 every pixel is
+the mean of 36 overlapping patch opinions, and within each of those
+opinions, which is itself a softmax over k=12 retrieved candidates.
+Sweeping both separates them. One 854x480 frame, 1.31M-entry bank:
+
+| stride | secs | nss | hf_ratio | top octave vs reference |
+|---:|---:|---:|---:|---:|
+| 2 | 36.1 | 3.076 | 0.0577 | 0.11x |
+| 4 | 11.0 | 2.643 | 0.1226 | 0.26x |
+| 6 | 3.6 | 2.338 | 0.1606 | 0.33x |
+| 8 | 2.0 | 2.312 | 0.2032 | 0.52x |
+| 12 | 1.1 | 2.800 | 0.2096 | 0.60x |
+
+Stride moves the top octave 5.5x. Collapsing the softmax at stride 2
+(perplexity 6 to 1) moves it 1.3x, 0.00034 to 0.00044. **Spatial overlap
+is the guilty stage**, and the answer to problem 6 is that the
+overlapping estimates are so strongly correlated that averaging them
+buys nothing and costs the top octave.
+
+There is no bank deficit behind it: at stride 12, k=1 reaches 1.22x the
+reference's top-octave fraction and perplexity 1 reaches 1.25x. The bank
+holds more high-frequency energy than the reference has. It is being
+averaged away, not missing.
+
+**Every attempt to put it back afterwards failed the same way.** Three
+independent mechanisms, one signature -- the number lands on target and
+the picture gets worse:
+
+| route | nss | hf_ratio | octave vs ref |
+|---|---:|---:|---:|
+| output, stride 2 | **3.076** | 0.0577 | 0.11x |
+| driven to the bank's octave spectrally | 5.910 | 0.5362 | 1.00x |
+| deviation rescaled, `gamma` 0.5 | 5.365 | 0.0804 | 0.97x |
+| `vp` 1.0 uncapped (measured earlier) | 12.735 | — | — |
+
+Scaling what survived averaging restores power without restoring
+structure: it amplifies residual. The only thing that has ever worked is
+not destroying it, which means reducing overlap.
+
+**Then the instrument turned out to be wrong again, and only partly.**
+Five frames of two content types, scored by natural-scene distance, gave
+an optimum at stride 8-10 for 2D animation and stride 4 for one 3D
+frame, and on a third frame stride 2 scored 7.371 against an anchor of
+1.185 -- refinement making a frame six times worse. That frame is 54%
+flat (local sd below 0.01), and MSCN divides by that sd. Varying its
+variance floor `C1`:
+
+| C1 | anchor | stride 2 | stride 6 | s2 / anchor |
+|---:|---:|---:|---:|---:|
+| 0.00300 | 1.148 | 10.212 | 1.315 | 8.90x |
+| 0.00392 (1/255, standard) | 1.185 | 7.371 | 1.319 | **6.22x** |
+| 0.01000 | 0.963 | 1.425 | 1.282 | 1.48x |
+| 0.03000 | 0.856 | 1.220 | 1.206 | 1.43x |
+
+A result that moves 6x when a regularisation constant moves by a factor
+of 2.5 is not a result about the picture. And the C1-free measures agree
+it is not: on that frame stride 2 gives L1 0.00558 at 38.1 dB PSNR with
+`hf_ratio` 0.1266 against the reference's 0.1181 -- nearly exact --
+while stride 6 gives 0.00752, 35.6 dB and overshoots to 0.1745.
+
+Re-reading the stride sweep at several `C1` says which half survives.
+The textured cases hold: 2D animation picks stride 10 at C1 0.0039,
+0.01 and 0.03, and the 3D textured frame picks stride 4 at all four
+values tested. Only the flat frame migrates. So `C1` was biasing flat
+content specifically, not every sweep.
+
+**The settled answer is stride 4.** It is on the reference's `hf_ratio`
+for both content types (0.1226 and 0.1007 against 0.1181), it is the
+distance-optimal setting for the textured 3D frame at every `C1`, and it
+is about five times faster than stride 2. Larger strides score better on
+the distance for some content while pushing `hf_ratio` to 1.7x the
+reference -- and the distance is the instrument that has now been wrong
+twice, so a direct spectral measurement with a known target gets the
+casting vote. Stride 12 rebounds everywhere: zero overlap leaves hard
+12-pixel tile boundaries, and an artificial step edge is exactly what
+natural-scene statistics punish.
+
+**Two knobs that measured well on two frames and failed on five.** A
+raised-cosine feather on each patch's own edges, and the `gamma`
+exponent replacing `vp`'s linear interpolation, both improved the two
+frames they were developed on and then hurt the flat frames: feather 0.5
+took one from 2.079 to 4.095. Both are implemented, both default to off,
+and the episode is recorded because two frames is how the mistake was
+made.
+
+**What was fixed in `nss.py`.** Block selection kept the sharpest 60%
+*by rank*, which in a 54%-flat frame still admits a crowd of dead
+blocks. NIQE specifies an absolute threshold as well, and `floor` adds
+it: a block is kept only if its contrast reaches a share of a peak. Two
+details were measured rather than assumed.
+
+The share is 0.25, not the 0.75 that NIQE uses for selecting training
+patches out of a corpus. At 0.75 the fitted model keeps 19 blocks for 36
+features, which is the rank-deficient covariance that invalidated two
+earlier findings arriving by another door:
+
+| floor | model blocks | 9% flat | 54% flat | 69% flat |
+|---:|---:|---:|---:|---:|
+| 0.00 | 792 | 99 | 99 | 99 |
+| **0.25** | **490** | 99 | 67 | 54 |
+| 0.50 | 68 | 40 | 6 | 4 |
+| 0.75 | 19 | 2 | 2 | 1 |
+
+And the peak is the model's, not the candidate's. Measured against each
+image's own maximum the bar moves with whatever is being scored --
+refinement smooths an image, which lowers its peak contrast, which
+lowers the bar -- so a frame and its own refinement were judged on 17
+blocks and 8. `fit` now records one bar, the median across the reference
+set of each frame's 95th-percentile block contrast, and every candidate
+is held to it.
+
+The effect: the flat frame's knife-edge flattens to 1.38x, 1.38x, 1.55x
+across the same `C1` range, the 69%-flat frame's 7.294 anomaly becomes
+1.107, and every real frame lands in 1.107 to 3.028 on 54 to 99 blocks.
+
+**One thing this surfaced and did not fix.** A refined frame can score
+better than the real footage it was refined from: 1.864 against 3.028 in
+`mode="mean"`. That is regression to the reference mean, not a gameable
+metric, and the two modes say so between them -- on a frame where
+refinement wins the mean comparison 1.848 to 1.920, it *loses* the NIQE
+one 1.711 to 1.372, because NIQE penalises the collapsed candidate
+covariance that averaging produces. The practical rule: `mode="mean"`
+for single-frame diagnostics, `pool_distance` in NIQE mode as the gate.
+
+---
+
 ## Problem 5 — the index is the model, and that has consequences
 
 **Statement.** "No trained weights" becomes "a large index of real
@@ -539,7 +676,13 @@ trusting.
 
 ---
 
-### Problem 6 — the correlation between overlapping patch estimates
+### Problem 6 — the correlation between overlapping patch estimates — **measured**
+
+> Answered below, under "Problem 1 and 6": the estimates are correlated
+> enough that averaging them buys nothing and costs the top octave, and
+> the effective variance exponent that fits the data is 0 -- a plain
+> mean -- which is why `gamma` defaults to off.
+
 
 **Statement.** Variance-preserving blending restores
 `sqrt(sum(w**2))` of lost variance on the assumption that the blended

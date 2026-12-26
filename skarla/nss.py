@@ -68,6 +68,7 @@ __all__ = ["mscn", "features", "block_features", "Model", "fit", "distance",
 C1 = 1.0 / 255.0        # keeps sigma out of the denominator's way
 BLOCK = 96              # NIQE's block size at the native scale
 SHARPEST = 0.60         # keep this fraction of blocks, by local contrast
+FLOOR = 0.25            # ...and only those above this share of peak contrast
 MIN_BLOCKS = 2          # blocks per feature needed for a usable covariance
 
 
@@ -245,12 +246,40 @@ def features(img, scales=2):
     return np.array(out, np.float64)
 
 
-def block_features(img, scales=2, block=BLOCK, sharpest=SHARPEST):
+def block_features(img, scales=2, block=BLOCK, sharpest=SHARPEST,
+                   floor=FLOOR, peak=None, return_peak=False):
     """Features per block, keeping only the blocks with real content.
 
     Flat sky has no statistics worth fitting and would drag every model
     toward the same point, so blocks are ranked by mean local contrast
     and the flattest are dropped -- NIQE's selection step.
+
+    Ranking alone is not enough, and a measurement showed why. Keeping
+    the sharpest 60% is a *relative* rule: in a frame that is 54% flat
+    it still admits a crowd of dead blocks, whose MSCN coefficients
+    collapse into a spike at zero. A spike at zero is violently
+    non-Gaussian, the moment-matched shape parameter runs to its floor,
+    and the Mahalanobis distance follows. On one such frame the score
+    went from 1.185 to 7.371 for a change that moved the pixels by
+    0.0056 in L1 and left PSNR at 38.1 dB -- the metric reporting on its
+    own denominator rather than on the picture, and the giveaway was
+    that it fell to 1.425 when the MSCN variance floor was raised by a
+    factor of 2.5.
+
+    So `floor` adds the absolute rule NIQE actually specifies: a block
+    is kept only if its mean local contrast is at least this share of a
+    peak. Both rules apply, and the absolute one can only remove blocks
+    the relative one kept. Set `floor=0` for the old behaviour.
+
+    `peak` is which peak, and it matters more than it looks. Measured
+    against the image's own maximum, the threshold moves with whatever
+    is being scored: refinement smooths an image, which lowers its peak
+    contrast, which lowers the bar, so a frame and its own refinement
+    were judged on 17 blocks and 8. Two images scored on different
+    block populations are not comparable. So `fit` records a peak once,
+    from the reference set, and every candidate is held to that same
+    absolute level. Passing `peak=None` falls back to the image's own
+    maximum, which is only right when there is no model in play.
     """
     a = _luma(img)
     h, w = a.shape
@@ -258,7 +287,8 @@ def block_features(img, scales=2, block=BLOCK, sharpest=SHARPEST):
         block = max(32, min(h, w) // 2)
     ny, nx = h // block, w // block
     if ny < 1 or nx < 1:
-        return features(img, scales)[None, :]
+        out = features(img, scales)[None, :]
+        return (out, 0.0) if return_peak else out
     k = _gauss1d(7.0 / 6.0, 3)
     mu = _sepconv(a, k)
     sd = np.sqrt(np.maximum(_sepconv(a * a, k) - mu * mu, 0.0))
@@ -270,8 +300,15 @@ def block_features(img, scales=2, block=BLOCK, sharpest=SHARPEST):
             xs = slice(bx * block, (bx + 1) * block)
             sharp.append(float(sd[ys, xs].mean()))
             rows.append((ys, xs))
+    sharp = np.asarray(sharp, np.float64)
+    own = float(np.percentile(sharp, 95)) if len(sharp) else 0.0
     order = np.argsort(sharp)[::-1]
     keep = max(1, int(round(len(order) * sharpest)))
+    if floor > 0.0:
+        bar = own if peak is None else float(peak)
+        if bar > 0.0:
+            above = int((sharp >= float(floor) * bar).sum())
+            keep = max(1, min(keep, above))
     feats = []
     for i in order[:keep]:
         ys, xs = rows[i]
@@ -281,7 +318,8 @@ def block_features(img, scales=2, block=BLOCK, sharpest=SHARPEST):
             f.extend(_one_scale(mscn(sub)))
             sub = _halve(sub)
         feats.append(f)
-    return np.array(feats, np.float64)
+    out = np.array(feats, np.float64)
+    return (out, own) if return_peak else out
 
 
 # ------------------------------------------------------------------ model
@@ -295,6 +333,8 @@ class Model:
     block: int = BLOCK
     n_blocks: int = 0
     n_images: int = 0
+    floor: float = FLOOR
+    peak: float = 0.0
     names: list = field(default_factory=list)
 
     @property
@@ -310,6 +350,7 @@ class Model:
 
 
 def fit(images, scales=2, block=None, sharpest=SHARPEST, shrink=0.05,
+        floor=FLOOR,
         names=None):
     """Fit the reference Gaussian to a set of photographs.
 
@@ -325,9 +366,13 @@ def fit(images, scales=2, block=None, sharpest=SHARPEST, shrink=0.05,
     if block is None:
         block = min(auto_block(np.asarray(im).shape[:2], 18 * scales,
                                sharpest) for im in images)
+    peaks = [block_features(im, scales=scales, block=block, sharpest=sharpest,
+                            floor=0.0, return_peak=True)[1] for im in images]
+    peak = float(np.median([q for q in peaks if q > 0.0]) if any(peaks) else 0.0)
     rows, n_img = [], 0
     for im in images:
-        f = block_features(im, scales=scales, block=block, sharpest=sharpest)
+        f = block_features(im, scales=scales, block=block,
+                           sharpest=sharpest, floor=floor, peak=peak)
         if len(f):
             rows.append(f)
             n_img += 1
@@ -339,16 +384,16 @@ def fit(images, scales=2, block=None, sharpest=SHARPEST, shrink=0.05,
     cov = np.atleast_2d(cov)
     cov = (1 - shrink) * cov + shrink * np.diag(np.diag(cov) + 1e-8)
     return Model(mean=mu, cov=cov, scales=scales, block=block,
-                 n_blocks=int(len(X)), n_images=n_img,
-                 names=list(names or []))
+                 n_blocks=int(len(X)), n_images=n_img, floor=float(floor),
+                 peak=peak, names=list(names or []))
 
 
 def blocks_for(img, model: Model):
     """How many blocks this image gives the model. Fewer than the
     feature count means the candidate covariance is rank-deficient and
     the distance carries that as noise."""
-    return int(len(block_features(img, scales=model.scales,
-                                  block=model.block)))
+    return int(len(block_features(img, scales=model.scales, peak=model.peak,
+                                  block=model.block, floor=model.floor)))
 
 
 def distance(img, model: Model, mode="auto", strict=False):
@@ -387,7 +432,8 @@ def distance(img, model: Model, mode="auto", strict=False):
     that small images can still be scored honestly rather than
     misleadingly.
     """
-    X = block_features(img, scales=model.scales, block=model.block)
+    X = block_features(img, scales=model.scales, block=model.block,
+                       floor=model.floor, peak=model.peak)
     n = len(X)
     if mode == "auto":
         mode = "niqe" if n >= 3 * model.dim else "mean"
@@ -428,8 +474,9 @@ def pool_distance(frames, model: Model, mode="niqe"):
     sequence that is individually plausible and collectively inconsistent
     should score badly.
     """
-    X = np.concatenate([block_features(f, scales=model.scales,
-                                       block=model.block) for f in frames], 0)
+    X = np.concatenate([block_features(f, scales=model.scales, floor=model.floor,
+                                       block=model.block, peak=model.peak)
+                        for f in frames], 0)
     mu = X.mean(0)
     d = (mu - model.mean)[:, None]
     if mode == "mean" or len(X) < model.dim:

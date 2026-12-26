@@ -293,6 +293,7 @@ Ordered so that each one is useless if the previous one did not work.
 | 5 | temporal, along flow | `flow.stability` no worse than the source render's — **done**: a warm-started field shimmers at 0.70x the rendered anchor's own floor, against 0.90x for independent searches. The hold bonus contributes 1% of that and the seed contributes the rest |
 | 6 | an objective grain cannot fake | ranks real > refined > raw > grain-only on held-out frames — **done, `nss.py`**: 2.893 / 5.122 / 6.389 / 43.572 |
 | 7 | a frame in seconds, not hours | PatchMatch within 25% of exact distance — **done**: 1,330 s exact against ~15 s, on a 2.0 M-entry bank |
+| 9 | the output keeps the reference's high frequencies | `hf_ratio` within 20% of the reference's — **done**: stride 4 gives 0.1226 and 0.1007 on two content types against a reference 0.1181, where stride 2 gave 0.0577 |
 | 8 | the anchor on the reference's own spectrum | `hf_ratio` within 10% of the reference set's — **done, `spectrum.py`**: 0.1649 → 0.1188 against 0.1252 held out, fitted in 0.29 s |
 
 Milestone 4 is the one that justifies the work. If retrieval-Langevin
