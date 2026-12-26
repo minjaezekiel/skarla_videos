@@ -62,11 +62,39 @@ from dataclasses import dataclass, field
 import numpy as np
 
 __all__ = ["mscn", "features", "block_features", "Model", "fit", "distance",
-           "plausibility", "hf_ratio", "rank", "compare"]
+           "pool_distance", "blocks_for", "auto_block", "plausibility",
+           "hf_ratio", "rank", "compare"]
 
 C1 = 1.0 / 255.0        # keeps sigma out of the denominator's way
 BLOCK = 96              # NIQE's block size at the native scale
 SHARPEST = 0.60         # keep this fraction of blocks, by local contrast
+MIN_BLOCKS = 2          # blocks per feature needed for a usable covariance
+
+
+def auto_block(shape, dim=36, sharpest=SHARPEST, want=MIN_BLOCKS,
+               sizes=(96, 64, 48, 32, 24, 16)):
+    """Largest block size that still yields enough blocks to be honest.
+
+    This exists because of a mistake that invalidated a day of results.
+    `distance` averages the candidate's own covariance with the
+    reference's before inverting, which is NIQE's formulation -- and
+    with a 160x240 crop at the default block size the candidate's
+    covariance was estimated from **four** blocks against 36 features.
+    It never raised, never produced an infinity, and never looked wrong.
+    It simply added noise, and a sweep that was reading differences of
+    0.1 between outputs was reading that noise.
+
+    Re-scored with enough blocks, the sweep's conclusion reversed
+    outright. So the block size is no longer a default to be left alone:
+    it is chosen from the image, and a caller that overrides it is
+    warned by `fit`'s report rather than silently believed.
+    """
+    h, w = int(shape[0]), int(shape[1])
+    for b in sizes:
+        n = (h // b) * (w // b)
+        if max(1, int(round(n * sharpest))) >= want * dim:
+            return b
+    return sizes[-1]
 
 
 # ---------------------------------------------------------------- windows
@@ -275,11 +303,13 @@ class Model:
 
     def report(self):
         return {"dim": self.dim, "images": self.n_images,
-                "blocks": self.n_blocks, "scales": self.scales,
+                "blocks": self.n_blocks, "block": self.block,
+                "scales": self.scales,
+                "well_determined": bool(self.n_blocks >= 2 * self.dim),
                 "sources": list(self.names)}
 
 
-def fit(images, scales=2, block=BLOCK, sharpest=SHARPEST, shrink=0.05,
+def fit(images, scales=2, block=None, sharpest=SHARPEST, shrink=0.05,
         names=None):
     """Fit the reference Gaussian to a set of photographs.
 
@@ -289,6 +319,12 @@ def fit(images, scales=2, block=BLOCK, sharpest=SHARPEST, shrink=0.05,
     distance and a divide-by-almost-zero. Ledoit-Wolf would choose the
     amount; 0.05 is enough and has no parameters to get wrong.
     """
+    images = list(images)
+    if not images:
+        raise ValueError("no images to fit")
+    if block is None:
+        block = min(auto_block(np.asarray(im).shape[:2], 18 * scales,
+                               sharpest) for im in images)
     rows, n_img = [], 0
     for im in images:
         f = block_features(im, scales=scales, block=block, sharpest=sharpest)
@@ -307,26 +343,100 @@ def fit(images, scales=2, block=BLOCK, sharpest=SHARPEST, shrink=0.05,
                  names=list(names or []))
 
 
-def distance(img, model: Model):
+def blocks_for(img, model: Model):
+    """How many blocks this image gives the model. Fewer than the
+    feature count means the candidate covariance is rank-deficient and
+    the distance carries that as noise."""
+    return int(len(block_features(img, scales=model.scales,
+                                  block=model.block)))
+
+
+def distance(img, model: Model, mode="auto", strict=False):
     """Mahalanobis distance from an image to the reference. Lower is better.
 
-    The two covariances are averaged before inversion, which is NIQE's
-    formulation: it compares *distributions*, not a point against a
-    distribution, so an image whose statistics are merely unusual is not
-    punished as hard as one whose statistics are wrong.
+    Two formulations, and which one is used matters more than it looks.
+
+    **`"niqe"`** averages the candidate's own covariance with the
+    reference's before inverting, which is Mittal et al.'s formulation:
+    it compares *distributions*, so an image whose statistics are merely
+    unusual is not punished as hard as one whose statistics are wrong.
+    It needs the candidate to supply enough blocks to estimate a
+    covariance — at least as many as there are features, and preferably
+    three times that.
+
+    **`"mean"`** drops the candidate covariance and measures the
+    reference-only Mahalanobis distance of the candidate's mean:
+
+        d = sqrt((mu_c - mu_r)' inv(Sigma_r) (mu_c - mu_r))
+
+    This is well defined down to a *single* block, never rank-deficient,
+    and — the part that matters — puts images of different sizes on the
+    same footing, because the quantity does not depend on how many
+    samples went into the mean.
+
+    **`"auto"`**, the default, uses `"niqe"` when the candidate has at
+    least `3 * dim` blocks and `"mean"` otherwise.
+
+    Why this is not a stylistic choice. A sweep run at the default block
+    size on a 160x240 crop gave the candidate **four** blocks for 36
+    features. The averaging kept the matrix invertible, so nothing
+    raised and nothing looked wrong; the covariance term was simply
+    noise, and a sweep reading differences of 0.1 between outputs was
+    reading that noise. Re-scored with enough blocks the sweep's
+    conclusion reversed outright. The guard is the fix; the mode is so
+    that small images can still be scored honestly rather than
+    misleadingly.
     """
     X = block_features(img, scales=model.scales, block=model.block)
+    n = len(X)
+    if mode == "auto":
+        mode = "niqe" if n >= 3 * model.dim else "mean"
+    if mode == "niqe" and n < model.dim:
+        msg = (f"{n} blocks for {model.dim} features: the candidate "
+               f"covariance is rank-deficient and this distance is noisy. "
+               f"Use mode='mean', fit with a smaller block "
+               f"(nss.auto_block suggests "
+               f"{auto_block(np.asarray(img).shape[:2], model.dim)}), or "
+               f"score a larger image.")
+        if strict:
+            raise ValueError(msg)
+        import warnings
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
     mu = X.mean(0)
-    cov = np.cov(X, rowvar=False) if len(X) > 1 else np.zeros_like(model.cov)
-    cov = np.atleast_2d(cov)
-    if cov.shape != model.cov.shape:
-        cov = np.zeros_like(model.cov)
-    avg = (model.cov + cov) / 2.0
     d = (mu - model.mean)[:, None]
+    if mode == "mean":
+        A = model.cov
+    else:
+        cov = np.cov(X, rowvar=False) if n > 1 else np.zeros_like(model.cov)
+        cov = np.atleast_2d(cov)
+        if cov.shape != model.cov.shape:
+            cov = np.zeros_like(model.cov)
+        A = (model.cov + cov) / 2.0
     try:
-        sol = np.linalg.solve(avg + 1e-8 * np.eye(len(avg)), d)
+        sol = np.linalg.solve(A + 1e-8 * np.eye(len(A)), d)
     except np.linalg.LinAlgError:
-        sol = np.linalg.pinv(avg) @ d
+        sol = np.linalg.pinv(A) @ d
+    return float(math.sqrt(max(float(np.squeeze(d.T @ sol)), 0.0)))
+
+
+def pool_distance(frames, model: Model, mode="niqe"):
+    """Score a whole clip at once, pooling blocks across its frames.
+
+    Eight frames of a shot give eight times the blocks, which clears the
+    covariance requirement without changing the metric's definition --
+    and for video it is the more meaningful question anyway, since a
+    sequence that is individually plausible and collectively inconsistent
+    should score badly.
+    """
+    X = np.concatenate([block_features(f, scales=model.scales,
+                                       block=model.block) for f in frames], 0)
+    mu = X.mean(0)
+    d = (mu - model.mean)[:, None]
+    if mode == "mean" or len(X) < model.dim:
+        A = model.cov
+    else:
+        A = (model.cov + np.atleast_2d(np.cov(X, rowvar=False))) / 2.0
+    sol = np.linalg.solve(A + 1e-8 * np.eye(len(A)), d)
     return float(math.sqrt(max(float(np.squeeze(d.T @ sol)), 0.0)))
 
 

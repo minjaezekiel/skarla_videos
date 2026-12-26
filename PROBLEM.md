@@ -642,6 +642,134 @@ for which region of the bank, then PatchMatch for where in it.
 
 ---
 
+### Correction — problems 11 and the mismatch result were measurement error
+
+**Read this before problem 11 below, which is left standing because the
+reasoning in it is worth keeping and the conclusion is wrong.**
+
+`nss.distance` averaged the candidate's own covariance with the
+reference's before inverting, which is NIQE's formulation. It needs the
+candidate to supply enough blocks to estimate a covariance. At the
+default 96-pixel block a 160x240 crop supplies **four**, against 36
+features. The matrix stayed invertible because of the averaging, so
+nothing raised, nothing was infinite, and nothing looked wrong. The
+covariance term was simply noise — and the sweeps below were reading
+differences of 0.1 between outputs, which is to say they were reading
+that noise.
+
+How the error was found: a cross-anchor sweep returned a start distance
+of **2198.8** for one anchor. That is not a plausible number for an
+image, and chasing it took one five-line check of the block count.
+
+**What survives, re-scored with a well-determined covariance** (block 32,
+792 reference blocks, 99 candidate blocks):
+
+| block size | candidate blocks | real | refined | raw | grain | gate |
+|---|---|---|---|---|---|---|
+| 96 | 9 | 2.233 | 5.122 | 6.389 | 43.572 | PASS |
+| 48 | 42 | 1.384 | 3.669 | 4.559 | 31.137 | PASS |
+| 32 | 99 | 1.132 | 2.852 | 4.327 | 23.009 | PASS |
+| 16 | 396 | 0.815 | 2.225 | 2.431 | 11.131 | PASS |
+
+The gate passes at every block size, with the ordering and the margins
+intact. **Problem 2 stands.** The metric is sound; the way it was being
+called was not.
+
+**What does not survive.**
+
+*Jitter.* Re-scored at block sizes that give the candidate enough
+blocks, the interior optimum disappears and the ordering reverses:
+
+| block | candidate blocks | j 0.0 | j 0.25 | j 0.5 | j 1.0 | j 2.0 | best |
+|---|---|---|---|---|---|---|---|
+| 96 | 4 | 4.811 | 5.123 | 5.212 | 4.608 | 4.662 | j 1.0 |
+| 32 | 21 | **2.144** | 2.156 | 2.203 | 2.345 | 2.356 | **j 0.0** |
+| 24 | 36 | **1.964** | 2.021 | 2.045 | 2.175 | 2.083 | **j 0.0** |
+
+Those rows were themselves run on a crop, so a clean experiment was run
+to settle it: one anchor, a full frame with 99 blocks, the *same* search
+route throughout so only `jitter` varies, and scored in both
+formulations so the choice of formulation cannot be what decides it.
+
+| route | secs | NSS (`mean`) | NSS (`niqe`) | `hf_ratio` |
+|---|---|---|---|---|
+| anchor, unrefined | — | 1.833 | 1.574 | 0.1306 |
+| **jitter 0.0** | 11.9 | **1.118** | **1.192** | 0.1153 |
+| jitter 0.25 | 12.7 | 1.548 | 1.174 | 0.1175 |
+| jitter 0.5 | 15.4 | 1.203 | 1.290 | 0.1255 |
+| jitter 1.0 | 13.9 | 1.412 | 1.529 | 0.1562 |
+| jitter 2.0 | 14.4 | 1.438 | 1.619 | 0.2117 |
+
+**Deliberate mismatch does not help.** Zero is best in both
+formulations. An intermediate run that appeared to show jitter 0.5
+winning at 1.203 was comparing it against *exact* search rather than
+against the same search without jitter — a confound of my own making,
+and with the control present the same route at jitter 0 gives 1.118.
+
+`jitter` is kept in `nnf.detail` because it is a legitimate knob, costs
+nothing when zero, and is now the thing a future experiment would vary
+properly. Its default is zero.
+
+Note also that the two formulations disagree at jitter 0.25 (1.548
+against 1.174) while agreeing everywhere else. At 99 blocks for 36
+features the `niqe` mode is still marginal, so single rows should not be
+read to three digits; only the shape of the curve should be.
+
+*"Searching harder makes the picture worse."* Also gone. On a full
+frame with 99 blocks:
+
+| route | secs | NSS | `hf_ratio` |
+|---|---|---|---|
+| anchor, unrefined | — | 1.574 | 0.1306 |
+| PatchMatch, 1 pass | 13.6 | 1.281 | 0.1291 |
+| exact k-NN | 281.5 | 1.249 | 0.0999 |
+| PatchMatch, 2 passes | 16.1 | **1.192** | 0.1153 |
+| PatchMatch, 6 passes | 23.4 | **1.192** | 0.1077 |
+
+One pass is now *worse* than exact, not better, and two passes equal six.
+The honest statement that replaces the dramatic one: **two passes of
+PatchMatch beat exact k-NN slightly, at 17x the speed.** That is a good
+result and it is not a reversal of anything.
+
+*Refinement itself survives, and that is the thing that mattered.* On
+the same clean footing, the 3D render goes 1.833 to **1.118**, and a
+frame of 2D animation with 234 blocks goes 5.359 to **2.305** in `mean`
+mode and 2.174 to 1.904 in `niqe`. The method works. It just does not
+work for the reasons the last three sections claimed.
+
+*Everything measured in NSS on a crop.* The budget sweep, the diversity
+sweep and the cross-anchor sweep were all run on crops small enough to
+be affected. The *geometric* measurements in problem 11 — median
+distance between candidates, near-duplicate fraction — are unaffected,
+because they never touched the metric. Near-duplicate collapse is real.
+Its effect on quality is unmeasured.
+
+**What was changed so it cannot recur.**
+
+- `nss.fit` chooses its own block size from the images, via
+  `nss.auto_block`, instead of defaulting to one that may not deliver
+  enough blocks. `Model.report()` carries `well_determined`.
+- `nss.distance` gained `mode`. `"mean"` uses only the reference
+  covariance, which is well defined down to a single block and — the
+  part that matters here — lets images of different sizes be compared
+  honestly. `"auto"`, the default, picks it when the candidate has fewer
+  than `3 * dim` blocks.
+- Scoring a too-small candidate in `"niqe"` mode warns, and refuses
+  under `strict=True`.
+- `nss.pool_distance` scores a whole clip at once, pooling blocks across
+  frames, which clears the requirement without changing the definition
+  and is the more meaningful question for video anyway.
+- Eleven assertions in `tests/test_nss.py` pin all of it.
+
+**The general lesson, which is the same one three times over in this
+document.** A statistic that silently degrades is worse than one that
+fails, because it is believed. The gate in problem 2 was designed to
+catch a metric that could be gamed; it did not occur to me to check
+whether the metric was being *fed* correctly. The check costs five
+lines and should have been in the first version.
+
+---
+
 ### Problem 11 — the candidate set must be diverse, not merely near
 
 **This is the result of the round, and it reverses an assumption that

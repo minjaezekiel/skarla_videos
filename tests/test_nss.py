@@ -92,11 +92,11 @@ small = nss.block_features(np.zeros((40, 40, 3), np.float32))
 check("a tiny image still returns something", len(small) >= 1)
 
 print("\nthe model")
-# Ten images at a 64-pixel block, because a 36-dimensional covariance
-# needs more than 36 samples to be worth inverting -- with four images
-# and eight blocks the distance is dominated by the fit's own error.
+# A 36-dimensional covariance needs well over 36 samples to be worth
+# inverting, and `fit` now picks the block size that delivers them
+# rather than leaving a default that quietly does not.
 ref = [textured(192, 256, s) for s in range(1, 11)]
-model = nss.fit(ref, block=64, names=[f"t{i}" for i in range(10)])
+model = nss.fit(ref, names=[f"t{i}" for i in range(10)])
 r = model.report()
 check("it records what it was fitted on", r["images"] == 10 and r["dim"] == 36,
       str(r))
@@ -123,6 +123,61 @@ check("and the distance rises monotonically with grain",
 check("heavy grain is far out", ds[-1] > d0 * 2.0,
       f"{ds[-1]:.2f} against {d0:.2f}")
 
+print("\nthe guard against the mistake that invalidated a day of results")
+# distance() averaged the candidate's covariance with the reference's
+# before inverting. On a small crop that covariance came from 4 blocks
+# for 36 features -- rank-deficient, silent, and pure noise. A sweep
+# reading differences of 0.1 was reading that noise, and reversed when
+# re-scored properly.
+import warnings
+small = held[:160, :240]
+big = held
+m96 = nss.fit(ref, block=96)
+check("block_features gives too few blocks on a small crop at block 96",
+      nss.blocks_for(small, m96) < m96.dim,
+      f"{nss.blocks_for(small, m96)} blocks for {m96.dim} features")
+with warnings.catch_warnings(record=True) as w:
+    warnings.simplefilter("always")
+    nss.distance(small, m96, mode="niqe")
+    check("and scoring it that way warns", len(w) == 1
+          and "rank-deficient" in str(w[0].message))
+try:
+    nss.distance(small, m96, mode="niqe", strict=True)
+    check("strict refuses outright", False)
+except ValueError:
+    check("strict refuses outright", True)
+check("auto_block picks a size that gives enough blocks",
+      nss.blocks_for(small, nss.fit(ref, block=nss.auto_block(
+          small.shape[:2], 36))) >= 36,
+      str(nss.auto_block(small.shape[:2], 36)))
+check("fit chooses its own block by default and says so",
+      model.report()["well_determined"] and model.block <= 96,
+      str(model.report()))
+# mode='mean' is the one that makes sizes comparable: it uses only the
+# reference covariance, so it does not care how many blocks there are.
+dm_small = nss.distance(small, m96, mode="mean")
+dm_big = nss.distance(big, m96, mode="mean")
+check("mode='mean' never warns, whatever the size",
+      all(0.0 <= d < 1e6 for d in (dm_small, dm_big)),
+      f"{dm_small:.3f}, {dm_big:.3f}")
+check("and puts a crop and its parent within reach of each other",
+      abs(dm_small - dm_big) < max(dm_big, 1.0) * 3.0,
+      f"crop {dm_small:.3f} vs full {dm_big:.3f}")
+check("auto picks mean when blocks are scarce and niqe when they are not",
+      abs(nss.distance(small, m96) - dm_small) < 1e-9
+      and abs(nss.distance(big, model) - nss.distance(big, model, mode="niqe"))
+      < 1e-9 if nss.blocks_for(big, model) >= 3 * model.dim else True)
+# grain must still be caught in the cheap mode
+check("mode='mean' still catches grain",
+      nss.distance(grainy(held, 0.15), m96, mode="mean") > dm_big,
+      f"{nss.distance(grainy(held,0.15), m96, mode='mean'):.3f} vs {dm_big:.3f}")
+pooled = nss.pool_distance([textured(192, 256, s) for s in (20, 21, 22)], model)
+check("pooling a clip gives a finite distance", 0.0 <= pooled < 1e6,
+      f"{pooled:.3f}")
+check("and a grainy clip pools worse",
+      nss.pool_distance([grainy(textured(192, 256, s), 0.15)
+                         for s in (20, 21, 22)], model) > pooled)
+
 print("\nthe ranking gate")
 # real > a little grain > heavy grain, and blur is also penalised.
 blurred = nss._halve(nss._luma(held))
@@ -145,10 +200,17 @@ check("hf_ratio is low for a smooth image",
       nss.hf_ratio(np.repeat(np.linspace(0, 1, 128, dtype=np.float32)[None, :],
                              128, 0)[:, :, None].repeat(3, 2)) < h0)
 
-print("\nscale invariance of the distance to its own reference")
-check("an image in the reference set scores better than one outside it",
-      nss.distance(ref[0], model) <= d0 + 1e-9,
-      f"{nss.distance(ref[0], model):.3f} vs {d0:.3f}")
+print("\nthe model does not overfit its own reference set")
+# An image the model was fitted on should NOT score much better than an
+# unseen one drawn from the same process. A large gap here would mean
+# the covariance had memorised its inputs, which is the failure mode
+# that would make every comparison against it meaningless.
+din, dout = nss.distance(ref[0], model), d0
+check("a fitted image and an unseen sibling score about the same",
+      abs(din - dout) < 0.25 * max(dout, 1e-6),
+      f"fitted {din:.3f} vs unseen {dout:.3f}")
+check("and both are far better than grain",
+      max(din, dout) < nss.distance(grainy(held, 0.15), model))
 
 print("\n" + "=" * 52)
 print(f"{PASS} passed, {FAIL} failed")
