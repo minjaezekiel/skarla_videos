@@ -287,7 +287,7 @@ def _dist(Q, bank, rows, strip=STRIP):
     return out
 
 
-def _keep_best(rows, d2, k, key=None):
+def _keep_best(rows, d2, k, key=None, bank=None, sep=0.0, img_cap=0):
     """Merge candidate sets down to the k best, preferring distinct rows.
 
     `key` ranks the candidates while `d2` is what gets carried: that
@@ -310,21 +310,46 @@ def _keep_best(rows, d2, k, key=None):
     converged, which is exactly where it was working.
     """
     gy, gx, m = rows.shape
-    if m <= k:
+    if m <= k and not sep:
         o = np.argsort(d2 if key is None else key, axis=2, kind="stable")
         return np.take_along_axis(rows, o, 2), np.take_along_axis(d2, o, 2)
     outr = np.empty((gy, gx, k), rows.dtype)
     outd = np.empty((gy, gx, k), d2.dtype)
     idx = np.arange(m, dtype=np.int32)
+    sep2 = float(sep) ** 2
     for y0 in range(0, gy, STRIP):             # strips, as in _dist
         y1 = min(y0 + STRIP, gy)
         kk = (d2 if key is None else key)[y0:y1]
         o = np.argsort(kk, axis=2, kind="stable")
         r = np.take_along_axis(rows[y0:y1], o, 2)
         d = np.take_along_axis(d2[y0:y1], o, 2)
-        dup = np.zeros(r.shape, bool)
-        for i in range(1, m):
-            dup[:, :, i] = (r[:, :, :i] == r[:, :, i:i + 1]).any(2)
+        if sep and bank is not None:
+            # Sorted by distance, so candidate i is worse than every
+            # j < i. Demote i if it is within `sep` pixels of a better
+            # candidate in the same source image: each spatial mode of
+            # the bank then keeps exactly its sharpest representative,
+            # which is the two-tier replacement rule without needing a
+            # second tier. Demoted, not dropped -- a position with few
+            # distinct modes still fills k slots with real distances.
+            j, sy, sx = bank.decode(r.reshape(-1))
+            sh = r.shape
+            j = j.reshape(sh)
+            sy = sy.reshape(sh).astype(np.float32)
+            sx = sx.reshape(sh).astype(np.float32)
+            dup = np.zeros(sh, bool)
+            for i in range(1, m):
+                near = (((sy[:, :, :i] - sy[:, :, i:i + 1]) ** 2
+                         + (sx[:, :, :i] - sx[:, :, i:i + 1]) ** 2) < sep2)
+                dup[:, :, i] = (near & (j[:, :, :i] == j[:, :, i:i + 1])).any(2)
+            if img_cap:
+                # Optional: stop one source image hoarding every slot.
+                for i in range(1, m):
+                    same = (j[:, :, :i] == j[:, :, i:i + 1])
+                    dup[:, :, i] |= same.sum(2) >= int(img_cap)
+        else:
+            dup = np.zeros(r.shape, bool)
+            for i in range(1, m):
+                dup[:, :, i] = (r[:, :, :i] == r[:, :, i:i + 1]).any(2)
         o2 = np.argsort(dup.astype(np.int32) * m + idx, axis=2,
                         kind="stable")[:, :, :k]
         outr[y0:y1] = np.take_along_axis(r, o2, 2)
@@ -360,7 +385,7 @@ def warp_field(f: Field, flow, bank: Bank, stride=1):
 
 
 def search(Q, bank: Bank, k=12, iters=4, seed=0, warm: Field = None,
-           lam=0.0, stride=1, grid=None, radius=None):
+           lam=0.0, stride=1, grid=None, radius=None, sep=0.0, img_cap=0):
     """PatchMatch over the bank. Returns a `Field`.
 
     `Q` is the projected query patches, shaped (gy, gx, d).
@@ -388,7 +413,8 @@ def search(Q, bank: Bank, k=12, iters=4, seed=0, warm: Field = None,
         rows, d2 = _keep_best(
             np.concatenate([rows, wr], 2),
             np.concatenate([d2, wd], 2), k,
-            key=np.concatenate([d2, wk], 2))
+            key=np.concatenate([d2, wk], 2), bank=bank, sep=sep,
+            img_cap=img_cap)
 
     mx = int(max(bank.hp.max(), bank.wp.max()))
     rad0 = int(radius if radius else mx)
@@ -433,7 +459,8 @@ def search(Q, bank: Bank, k=12, iters=4, seed=0, warm: Field = None,
                 cands.append(cand)
                 dists.append(_dist(Q, bank, cand)); checks += cand.size
             rows, d2 = _keep_best(np.concatenate(cands, 2),
-                                  np.concatenate(dists, 2), k)
+                                  np.concatenate(dists, 2), k,
+                                  bank=bank, sep=sep, img_cap=img_cap)
 
         # -- random search at shrinking radius, from the current best
         #
@@ -461,7 +488,8 @@ def search(Q, bank: Bank, k=12, iters=4, seed=0, warm: Field = None,
             cand = bank.encode(j, jy, jx).reshape(gy, gx, 1)
             dc = _dist(Q, bank, cand); checks += cand.size
             rows, d2 = _keep_best(np.concatenate([rows, cand], 2),
-                                  np.concatenate([d2, dc], 2), k)
+                                  np.concatenate([d2, dc], 2), k,
+                                  bank=bank, sep=sep, img_cap=img_cap)
             r //= 2
     return Field(rows=rows, d2=d2, grid=grid or (gy, gx), stride=stride,
                  iters=int(iters), checks=int(checks))
@@ -621,7 +649,7 @@ def accuracy(Q, bank: Bank, f: Field, samples=256, seed=0):
 def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
            perplexity=4.0, warm: Field = None, lam=0.0, vp=0.0, cap=2.0,
            keep=2.0, gain=1.0, flow=None, prev: Field = None, sep=0.0,
-           pool=3):
+           img_cap=0, post_sep=0.0):
     """One retrieval pass over an image, using PatchMatch for the search.
 
     Same mathematics as `synth.detail_step` -- normalised matching,
@@ -644,11 +672,10 @@ def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
 
     if prev is not None and flow is not None:
         warm = warp_field(prev, flow, bank, stride=stride)
-    kq = int(k * pool) if sep else k
-    f = search(Q, bank, k=kq, iters=iters, seed=seed, warm=warm, lam=0.0,
-               stride=stride, grid=grid)
-    if sep:
-        f = diversify(f, bank, k=k, sep=sep)
+    f = search(Q, bank, k=k, iters=iters, seed=seed, warm=warm, lam=0.0,
+               stride=stride, grid=grid, sep=sep, img_cap=img_cap)
+    if post_sep:
+        f = diversify(f, bank, k=k, sep=post_sep)
     if warm is not None and lam:
         f = hysteresis(f, warm, Q, bank, lam=lam)
 

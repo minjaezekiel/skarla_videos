@@ -730,24 +730,60 @@ the search works.
 
 **Why thinning afterwards cannot close the gap.** `diversify` selects
 from the pool the search returned, and a six-pass search has *already*
-collapsed that pool — 36 candidates drawn from a handful of places.
-Separation can only pick from what is there. Diversity has to be
-enforced **during** the search, inside the per-pass merge, so the k
-candidates carried from pass to pass stay spread. That is the next
-change: `_keep_best` currently drops exact duplicates only, and the
-measurement says it should penalise spatial near-duplicates the same
-way. Doing it there costs nothing extra, because the coordinates are
-already decoded for propagation.
+collapsed that pool. So the constraint was moved **into** the search:
+`_keep_best` now takes an exclusion radius and demotes any candidate
+within `sep` pixels of a better one in the same source image. Sorted by
+distance first, each spatial mode of the bank keeps exactly its sharpest
+representative — a two-tier replacement rule that needs no second tier.
+
+**And it does not work either.** This is the honest part.
+
+| route | NSS | `hf_ratio` | median px between the 12 candidates | near-duplicate pairs |
+|---|---|---|---|---|
+| 1 pass, no separation | **4.441** | **0.1288** | 135.1 | 5.8% |
+| 6 passes, no separation | 5.220 | 0.0952 | 5.1 | 38.1% |
+| 6 passes, `sep` 6 | 5.113 | 0.1074 | **154.3** | **0.1%** |
+| 6 passes, `sep` 12 | 5.201 | 0.1058 | 163.9 | 0.0% |
+| 6 passes, `sep` 24 | 5.186 | 0.1053 | 172.1 | 0.0% |
+
+The mechanism is fixed completely — the candidate set goes from 5 px
+apart and 38% duplicates to 154 px apart and 0.1%, which is *more*
+diverse than the one-pass field it was meant to imitate. And the output
+barely moves: 5.220 to 5.113, against a target of 4.441.
+
+**So the diversity hypothesis is refuted as the explanation**, while
+remaining true as a description. Near-duplicate collapse is real, it is
+measurable, it blurs, and removing it recovers perhaps 15% of the gap.
+Something else about a weak search is doing the other 85%.
+
+**The remaining suspect, and it is an uncomfortable one.** The only
+other thing a one-pass search has is *worse matches*. Its patches agree
+less with the anchor, so the detail layer it produces is larger — and
+`hf_ratio` tracks exactly that: 0.1288 for one pass against 0.1074 once
+diversity is fixed at six, where real footage sits at 0.125. The
+suggestion is that the method's benefit may be partly "add plausible
+texture" rather than "find the right texture", and that a good match is
+*too faithful to an anchor that is itself wrong*.
+
+If that is so it is not a defect of the search but a statement about
+where the information comes from, and it should be tested directly:
+retrieve with deliberately degraded matches (add noise to the query
+before searching, or take the k-th neighbour rather than the first) and
+see whether output quality follows mismatch monotonically. If it does,
+the honest description of this module changes, and `PROBLEM.md`
+should say so before any paper does.
+
+**One thing that definitely does not help.** Capping how many of the k
+may come from one source image (`img_cap`) made it worse, 5.406, and
+perversely raised the near-duplicate fraction back to 28% — the demotion
+rule and the cap interact badly. Dropped.
 
 **Still open after that.**
 
-- Roughly 70% of the one-pass advantage remains unexplained even by the
-  blur mechanism above. Something else about a weak search helps, and it
-  is not yet named.
-- What should `sep` be? It is insensitive between 4 and 32 px here,
-  which suggests it is not the binding parameter — but the bank's own
-  autocorrelation length is measurable, and scaling `sep` to it would at
-  least make the choice principled rather than arbitrary.
+- **Roughly 85% of the one-pass advantage is unexplained.** Named
+  suspect above; untested.
+- `sep` is insensitive between 6 and 24 px, which is consistent with it
+  not being the binding parameter at all.
 - Does the same collapse happen in `synth.PatchIndex`, whose entries are
   randomly *sampled* rather than dense? Sampling 6,000 of 121,000
   positions makes near-duplicates much less likely, which may be why the
