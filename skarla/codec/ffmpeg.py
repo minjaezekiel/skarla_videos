@@ -6,7 +6,7 @@ compensated compression is not something to reimplement, and not where the
 authoring leverage lives.
 """
 from __future__ import annotations
-import shutil, subprocess
+import os, shutil, subprocess
 import numpy as np
 
 PRESETS = {
@@ -18,14 +18,40 @@ PRESETS = {
 }
 
 
+def binary() -> str | None:
+    """Where ffmpeg is, or None.
+
+    Three places, in order. `SKARLA_FFMPEG` wins, so a project can pin a
+    build without touching the machine. Then `PATH`, the ordinary case.
+    Then the `imageio-ffmpeg` wheel, which carries a static binary and is a
+    plain `pip install` -- worth trying before telling anyone to install
+    software system-wide, because this is the only dependency in the
+    toolkit that cannot be done without: H.264 and AAC are the price of a
+    file that plays in a browser, and neither is something to reimplement.
+    """
+    env = os.environ.get("SKARLA_FFMPEG")
+    if env and os.path.exists(env):
+        return env
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg
+        got = imageio_ffmpeg.get_ffmpeg_exe()
+        return got if got and os.path.exists(got) else None
+    except Exception:
+        return None
+
+
 def available() -> bool:
-    return shutil.which("ffmpeg") is not None
+    return binary() is not None
 
 
 def version() -> str | None:
-    if not available(): return None
+    exe = binary()
+    if not exe: return None
     try:
-        return subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True,
+        return subprocess.run([exe, "-version"], capture_output=True, text=True,
                               timeout=10).stdout.splitlines()[0]
     except Exception:
         return None
@@ -33,17 +59,21 @@ def version() -> str | None:
 
 def write_video(frames, path, fps=24, audio=None, extra=None, quiet=True):
     """Stream frames to ffmpeg as rawvideo. `audio` is an optional file path."""
-    if not available():
+    exe = binary()
+    if not exe:
         raise RuntimeError(
-            "ffmpeg not found. Install it (macOS: `brew install ffmpeg`) or export "
-            "to .apng / .gif, which skarla writes itself with no dependencies.")
+            "ffmpeg not found. Either `pip install imageio-ffmpeg`, which puts a "
+            "static build inside the Python environment and needs no system "
+            "change, or install it system-wide (macOS: `brew install ffmpeg`), or "
+            "set SKARLA_FFMPEG to a binary. Or export to .apng / .gif, which "
+            "skarla writes itself with no dependencies at all.")
     frames = iter(frames)
     first = next(frames)
     w, h = first.size
     ext = "." + str(path).rsplit(".", 1)[-1].lower()
     codec = PRESETS.get(ext, PRESETS[".mp4"])
 
-    cmd = ["ffmpeg", "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
+    cmd = [exe, "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
            "-s", f"{w}x{h}", "-pix_fmt", "rgb24", "-r", str(fps), "-i", "-"]
     if audio:
         cmd += ["-i", str(audio), "-c:a", "aac", "-b:a", "192k", "-shortest"]

@@ -129,7 +129,8 @@ Rust render core ([RUST.md](RUST.md)), the effects graph
 ([FX.md](FX.md)), the diffusion bridge ([BRIDGE.md](BRIDGE.md)),
 inter-frame APNG ([INTERFRAME.md](INTERFRAME.md)), SVG and Lottie import
 ([VECTOR.md](VECTOR.md)) and bitmap-to-vector tracing
-([TRACE.md](TRACE.md)).
+([TRACE.md](TRACE.md)). The design position all of it rests on is argued
+in [MEASURE.md](MEASURE.md).
 
 | # | feature | why | difficulty |
 |---|---|---|---|

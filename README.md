@@ -7,6 +7,21 @@ An AI-native alternative to diffusion for a large class of work: deterministic,
 exact, editable, and cheap. Drivable by Claude over MCP or by a local model
 through Ollama.
 
+<p align="center">
+  <video src="media/hero.mp4" width="720" controls muted loop playsinline
+    poster="media/scenes.png"></video>
+</p>
+<p align="center">
+  <img src="media/hero.gif" width="560" alt="A short film: a vector logo
+  assembling from traced curves, a 3D vista, and a procedural landscape,
+  cut together with transitions."><br>
+  <sub>▶ <b><a href="media/hero.mp4">hero.mp4</a> has the sound</b> — music
+  and narration, both synthesised. 8.6s, 1.0 MiB.<br>
+  <b>Every frame above is a function of time.</b> Rendered on a 2019 Intel
+  i7 laptop with <b>no GPU</b>, no model, no weights and no training data,
+  then measured, encoded and CRC-verified by code in this repository.</sub>
+</p>
+
 ```bash
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
@@ -14,6 +29,91 @@ python3 -m skarla preview scenes/parallax.py
 python3 tests/run_all.py                 # 2262 assertions, 26 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
+
+---
+
+## What it makes
+
+<p align="center">
+  <img src="media/scenes.png" width="880" alt="Left: a title card with
+  staggered typography and a colour-cycling ring. Right: a procedural
+  sunset landscape with layered ridges and a bokeh sun.">
+</p>
+
+Typography that lands on the exact frame is the thing code is exact at and
+diffusion is bad at. The landscape beside it has no assets — the ridges are
+fractal noise, the haze is a scattering model, the sun is a bokeh kernel.
+
+### Pixels in, curves out
+
+<p align="center">
+  <img src="media/trace.png" width="880" alt="A logo as a PNG beside the
+  same logo traced to vector curves. 13,206 bytes becomes 4,025 bytes.">
+</p>
+
+<p align="center">
+  <img src="media/trace-zoom.png" width="680" alt="The same letters at 8x:
+  blocky source pixels on the left, smooth re-rendered curves on the
+  right."><br>
+  <sub>The right-hand side is not an upscaled image. It is 92 bezier
+  curves re-rendered at 8×.</sub>
+</p>
+
+And it tells you how well it did, so an agent never has to look:
+
+```python
+>>> from skarla import trace
+>>> d = trace.trace("logo.png", colors=6, background="auto")
+>>> trace.quality("logo.png", d)
+{'psnr': 32.9, 'mean_abs': 0.0041, 'p95_abs': 0.016,
+ 'shapes': 5, 'segments': 92, 'bytes_svg': 4025}
+```
+
+### Sound, from the same arithmetic
+
+<p align="center">
+  <img src="media/sound.png" width="860" alt="Waveform and spectrogram of a
+  synthesised music bed, and of speech produced by formant synthesis.">
+</p>
+
+Oscillators, envelopes, a reverb and a limiter — then RIFF/WAVE written
+byte by byte. No samples, no library, no recording.
+▶ [`media/music.wav`](media/music.wav) ·
+▶ [`media/formant.wav`](media/formant.wav)
+
+The voice is the part worth checking rather than believing. A vowel is
+three resonances over a glottal source, so the test is whether the vowels
+come out where the phonetics textbook says they should. Measured out of
+the synthesiser by linear prediction:
+
+```
+$ python3 examples/formants.py
+
+vowel   reference F1/F2/F3       measured F1/F2/F3        error
+  a      730 1090 2440            709 1099 2434          21   9   6 Hz
+  e      530 1840 2480            518 1820 2501          12  20  21 Hz
+  i      270 2290 3010            275 2280 3013           5  10   3 Hz
+  o      570  840 2410            557  853 2415          13  13   5 Hz
+  u      300  870 2240            305  880 2251           5  10  11 Hz
+
+mean 11 Hz, worst 21 Hz, across 15 formants of 5 vowels
+```
+
+For narration there is a second path that drives the system voice and
+extracts **exact word timings and visemes** from it — the timings are the
+valuable part, because that is what lip sync and subtitles need and what
+a plain TTS call will not give you. See [VOICE.md](VOICE.md).
+
+### And 3D, which is the honest weak spot
+
+<p align="center">
+  <img src="media/vista.png" width="640" alt="A 3D terrain with per-pixel
+  shading, a shadow map and atmospheric scattering.">
+</p>
+
+Real shading, real shadows, no GPU — and **seven seconds a frame**. This is
+the slow tier and the one furthest from photoreal.
+[DIFFUSION.md](DIFFUSION.md) is blunt about why.
 
 ---
 
@@ -27,7 +127,9 @@ DCT residuals and motion vectors, where no byte corresponds to "the circle".
 One layer up: code that produces pixels. Entropy coding is solved; delegate it.
 
 **2. Verify by measurement, not by looking.** Vision calls are the expensive
-operation. Numbers are free. Measure first; look only to judge craft.
+operation. Numbers are free. Measure first; look only to judge craft. This is
+the design position the whole toolkit is built on, and it is argued in full,
+with its limits and what would falsify it, in [MEASURE.md](MEASURE.md).
 
 | | diffusion | skarla |
 |---|---|---|
