@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 2132 assertions, 25 suites
+python3 tests/run_all.py                 # 2262 assertions, 26 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -622,6 +622,46 @@ a frame as several rectangles with zero delay between them. It is off by
 default because a decoder counting frames sees more than you wrote. See
 [INTERFRAME.md](INTERFRAME.md).
 
+## Vector art, both directions
+
+SVG and Lottie come in; pixels go back out as curves.
+
+```bash
+python3 -m skarla vector logo.svg -o out/logo.png --scale 4
+python3 -m skarla vector intro.json -o out/intro.apng     # Lottie
+python3 -m skarla vector photo.png --svg out/photo.svg --colors 8
+```
+
+The rasteriser is an active edge table with **analytic** coverage in x and
+supersampling in y — a 320-edge disc fills to within 0.006% of that
+polygon's exact area, a pixel-aligned square is exact with no fringe, and
+an edge at x = 10.25 gives exactly 0.750 coverage. Both winding rules, and they differ where they should:
+a self-crossing pentagram is 11,240 px under nonzero and 7,767 under
+even-odd.
+
+A Lottie composition is a `Scene`, so it goes through the timeline, the
+effects graph and the encoder like anything else. What cannot be imported
+is **counted, not dropped** — `d.skipped` says `{'text': 3, 'image': 1}`
+rather than quietly losing the words.
+
+Tracing goes the other way: quantise, follow the boundary exactly, find the
+corners, fit cubics, and report how close the answer is.
+
+| tolerance | segments | fidelity | SVG |
+|---|---|---|---|
+| 0.5 | 102 | 33.6 dB | 4,461 B |
+| **1.0** | **69** | **30.0 dB** | **3,079 B** |
+| 2.0 | 47 | 26.7 dB | 2,118 B |
+| 4.0 | 41 | 23.9 dB | 1,823 B |
+
+The source PNG is 13,206 bytes, so the default row is a quarter of the
+size and resolution-independent.
+
+See [VECTOR.md](VECTOR.md) and [TRACE.md](TRACE.md) — including the
+dropped Bernstein terms that made one quarter-circle control point miss by
+19.5 pixels, and the decimation that let a 150×18 pill fit as four curves
+that overshot it by twelve.
+
 ## Seeing the binary
 
 ```bash
@@ -643,7 +683,7 @@ decode → author → re-encode.
 
 ## Driving it with AI
 
-**MCP** (Claude Desktop, Claude Code, any MCP host) — 62 tools, stdlib only:
+**MCP** (Claude Desktop, Claude Code, any MCP host) — 66 tools, stdlib only:
 
 ```json
 {"mcpServers": {"skarla": {
@@ -708,6 +748,8 @@ skarla/
   materials.py fourteen procedural surfaces: albedo, roughness, metal, relief
   fx.py        the effects graph: 26 operators, checked before it is rendered
   bridge.py    the door foreign pixels come through: measured, judged, recorded
+  vector.py    SVG and Lottie in, analytic scanline fill out
+  trace.py     bitmaps back into curves, with the fidelity reported
   fast.py      loads the optional Rust core; falls back in silence
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
@@ -718,7 +760,7 @@ skarla/
   codec/       apng.py (inter-frame)  gif.py  ffmpeg.py
 rust/          the optional rasteriser core: no dependencies, not required
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         2132 assertions, no test framework needed
+tests/         2262 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 

@@ -124,4 +124,4 @@ to performance: a handful of recordings define a target, and
 
 - `python3 tests/test_library.py` — 48 assertions.
 - [`REALISM.md`](REALISM.md) — what the statistics mean and how the grade fits.
-- [`INGEST.md`](INGEST.md) — deeper per-video style analysis.
+- `skarla/ingest.py` — deeper per-video style analysis; `python3 -m skarla ingest --help`.

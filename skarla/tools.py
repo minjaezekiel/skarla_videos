@@ -1348,6 +1348,108 @@ def t_bridge_provenance(image=None):
                           "no stamp; nothing can be inferred from that")})
 
 
+# -- vector artwork -------------------------------------------------------
+@tool("vector_read", "Read an SVG or a Lottie file and report what is in it "
+      "WITHOUT rendering: shape count, segment count, canvas size, whether "
+      "content falls outside the canvas, which fill rules are used, and -- "
+      "the part worth reading -- exactly which features were NOT imported. "
+      "Costs milliseconds and no vision call.",
+      S(path=STR, at=NUM))
+def t_vector_read(path=None, at=0.0):
+    from . import vector as V
+    if not path:
+        return _txt("give an .svg or a Lottie .json")
+    p = _path(path)
+    if p.lower().endswith(".json"):
+        sc = V.LottieScene(p)
+        return _txt(sc.info())
+    d = V.load_svg(p)
+    return _txt({"width": d.width, "height": d.height,
+                 "shapes": len(d), "segments": d.segment_count,
+                 "bounds": d.bounds(), "report": d.report(),
+                 "not_imported": getattr(d, "skipped", {})})
+
+
+@tool("vector_render", "Render an SVG, or one frame of a Lottie, to an "
+      "image. Paths are filled with real winding rules, so holes and "
+      "self-crossing shapes come out the way the file says rather than the "
+      "way a polygon filler guesses.",
+      S(path=STR, output=STR, scale=NUM, at=NUM, background=STR),
+      returns_image=True)
+def t_vector_render(path=None, output=None, scale=1.0, at=0.0,
+                    background=None):
+    from . import vector as V
+    if not path:
+        return _txt("give an .svg or a Lottie .json")
+    p = _path(path)
+    if p.lower().endswith(".json"):
+        img = V.LottieScene(p, background=background).render_time(
+            float(at), float(scale))
+    else:
+        img = V.load_svg(p).render(scale=float(scale), background=background)
+    if output:
+        img.save(_path(output))
+        return _txt({"written": _path(output), "size": img.size})
+    return _img(img)
+
+
+@tool("vector_trace", "Turn a bitmap into editable vector paths: quantise to "
+      "a palette, follow each region's boundary exactly, simplify, and fit "
+      "cubic beziers. Returns the fidelity it achieved in dB against the "
+      "original, so the lossy step is reported rather than assumed. Writes "
+      "an SVG you can then animate, recolour or scale without limit.",
+      S(image=STR, svg=STR, output=STR, colors=INT, tolerance=NUM,
+        background=STR, scale=NUM))
+def t_vector_trace(image=None, svg=None, output=None, colors=8,
+                   tolerance=1.0, background="auto", scale=1.0):
+    from . import trace as T
+    if not image:
+        return _txt("give an image to trace")
+    src = _path(image)
+    d = T.trace(src, colors=int(colors), tolerance=float(tolerance),
+                background=background)
+    q = T.quality(src, d)
+    out = {"shapes": len(d), "segments": d.segment_count,
+           "palette": getattr(d, "palette", []),
+           "dropped_background": getattr(d, "dropped", None),
+           "fidelity_db": q["psnr"], "mean_error": q["mean_abs"],
+           "svg_bytes": q["bytes_svg"], "report": d.report(),
+           "note": "tolerance is the fitting error in pixels: lower is "
+                   "closer and heavier, higher is simpler and lighter"}
+    if svg:
+        out["svg"] = d.save_svg(_path(svg))
+    if output:
+        d.render(scale=float(scale)).save(_path(output))
+        out["written"] = _path(output)
+    return _txt(out)
+
+
+@tool("vector_scene", "Turn a Lottie file into a skarla scene and render it "
+      "to a video. Once imported it is an ordinary scene, so every other "
+      "tool here -- contact sheets, the critic, realism, the timeline -- "
+      "works on it.",
+      S(path=STR, output=STR, scale=NUM, background=STR, bands=INT))
+def t_vector_scene(path=None, output=None, scale=1.0, background=None,
+                   bands=1):
+    from . import codec
+    from . import vector as V
+    if not path or not output:
+        return _txt("give a Lottie .json and an output .gif/.apng/.mp4")
+    sc = V.LottieScene(_path(path), background=background)
+    frames = sc.frames(scale=float(scale))
+    out = _path(output)
+    low = out.lower()
+    if low.endswith(".gif"):
+        n = codec.write_gif(frames, out, fps=sc.fps)
+    elif low.endswith(".apng"):
+        n = codec.write_apng(frames, out, fps=sc.fps, bands=max(1, int(bands)))
+    else:
+        codec.ffmpeg.write_video(frames, out, fps=sc.fps)
+        n = os.path.getsize(out)
+    return _txt({"written": out, "bytes": n, "frames": len(frames),
+                 "fps": sc.fps, "skipped": sc.info()["skipped"]})
+
+
 # -- composing from assets ------------------------------------------------
 @tool("asset_catalog", "List every parametric asset you can build -- trees, "
       "rocks, ground, buildings, walls, fences, props, human figures -- with "

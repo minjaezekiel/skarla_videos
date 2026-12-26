@@ -659,6 +659,75 @@ def cmd_bridge(args):
     return 0 if imp.ok else 1
 
 
+def cmd_vector(args):
+    """Read an SVG or a Lottie, or trace a bitmap, and say what is in it."""
+    import json as _json
+    from . import vector as V
+    low = args.input.lower()
+    if not os.path.exists(args.input):
+        print(f"cannot read {args.input}: no such file")
+        return 1
+    if low.endswith(".json"):
+        sc = V.LottieScene(args.input, background=args.background)
+        info = sc.info()
+        if args.json:
+            print(_json.dumps(info, indent=2))
+        else:
+            print(f"{args.input}  {info['width']}x{info['height']}  "
+                  f"{info['fps']:g}fps  {info['frames']} frames  "
+                  f"{info['duration']}s")
+            print(f"  shapes at t=0: {info['shapes_at_0']}")
+            if info["skipped"]:
+                print("  not imported: " + ", ".join(
+                    f"{k} x{v}" for k, v in sorted(info["skipped"].items())))
+        if args.out:
+            if args.out.lower().endswith((".apng", ".gif", ".mp4", ".webm")):
+                from . import codec
+                frames = sc.frames(scale=args.scale)
+                if args.out.lower().endswith(".gif"):
+                    n = codec.write_gif(frames, args.out, fps=sc.fps)
+                elif args.out.lower().endswith(".apng"):
+                    n = codec.write_apng(frames, args.out, fps=sc.fps,
+                                         bands=max(1, int(args.bands)))
+                else:
+                    codec.ffmpeg.write_video(frames, args.out, fps=sc.fps)
+                    n = os.path.getsize(args.out)
+                print(f"wrote {args.out}  {n/1024:.1f} KiB  "
+                      f"{len(frames)} frames")
+            else:
+                sc.render_time(args.at).save(args.out)
+                print(f"wrote {args.out}")
+        return 0
+
+    if low.endswith(".svg"):
+        d = V.load_svg(args.input)
+    else:
+        from . import trace as T
+        d = T.trace(args.input, colors=args.colors,
+                    tolerance=args.tolerance,
+                    background=args.background or "auto")
+    print(d.report())
+    sk = getattr(d, "skipped", None)
+    if sk:
+        print("  not imported: " + ", ".join(f"{k} x{v}"
+                                             for k, v in sorted(sk.items())))
+    if getattr(d, "dropped", None):
+        print(f"  dropped     {d.dropped} as background")
+    if not low.endswith(".svg"):
+        from . import trace as T
+        q = T.quality(args.input, d)
+        print(f"  fidelity    {q['psnr']:.1f} dB against the original, "
+              f"mean error {q['mean_abs']:.4f}")
+    if args.svg:
+        print("wrote " + str(d.save_svg(args.svg)))
+    if args.out:
+        d.render(scale=args.scale,
+                 background=args.background if low.endswith(".svg") else None
+                 ).save(args.out)
+        print(f"wrote {args.out}")
+    return 0
+
+
 def cmd_critic(args):
     """Report every measurable fault in a shot, worst first."""
     from . import critic
@@ -1068,6 +1137,25 @@ def build_parser():
     br.add_argument("--json", action="store_true",
                     help="measurements and faults as JSON")
     br.set_defaults(fn=cmd_bridge, attr=None, ss=None)
+
+    vec = sub.add_parser("vector",
+                         help="SVG and Lottie in, bitmaps traced to paths")
+    vec.add_argument("input", help=".svg, .json (Lottie), or an image to trace")
+    vec.add_argument("-o", "--out", metavar="FILE",
+                     help="render to a png, or a Lottie to .gif/.apng/.mp4")
+    vec.add_argument("--svg", metavar="FILE", help="write the paths as SVG")
+    vec.add_argument("--scale", type=float, default=1.0)
+    vec.add_argument("--at", type=float, default=0.0,
+                     help="lottie: which second to render")
+    vec.add_argument("--background", help="a colour; 'auto' when tracing")
+    vec.add_argument("--colors", type=int, default=8,
+                     help="trace: how many colours to reduce to")
+    vec.add_argument("--tolerance", type=float, default=1.0,
+                     help="trace: fitting error in pixels")
+    vec.add_argument("--bands", type=int, default=1,
+                     help="apng output: rectangles per frame")
+    vec.add_argument("--json", action="store_true")
+    vec.set_defaults(fn=cmd_vector, attr=None, ss=None)
 
     mt = sub.add_parser("materials", help="the procedural material library")
     mt.add_argument("name", nargs="?", help="one material, in detail")

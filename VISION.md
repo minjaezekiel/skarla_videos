@@ -56,6 +56,8 @@ backend-agnostic. That layer is the genuinely novel part.
 | capability | module | notes |
 |---|---|---|
 | 2D vector canvas, antialiased | `canvas.py` | 20+ primitives, layers, blur, glow, text |
+| **SVG / Lottie import** | `vector.py` | analytic scanline fill; a Lottie composition is a `Scene` |
+| **Bitmap→vector tracing** | `trace.py` | quantise, follow, fit cubics, report the fidelity achieved |
 | Timeline as a pure function of `t` | `anim.py` | keyframes, tweens, 25 easings, stagger |
 | **Own GIF89a encoder with own LZW** | `codec/gif.py` | verified against Pillow incl. dictionary-reset path |
 | **Own PNG/APNG writer** | `codec/apng.py` | adaptive scanline filters, bit-exact lossless |
@@ -109,10 +111,10 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Texture synthesis** | `texture.py` | image quilting with minimum-error cuts; 1MP in 5s, deterministic, repetition measured by autocorrelation |
 | **Optical flow** | `flow.py` | pyramidal Lucas-Kanade; interpolation, retiming, and a flicker figure that measures what share of change is motion |
 | **Binary inspector** | `bitstream.py` | MP4 atoms, GIF blocks, PNG chunks + CRC, RIFF, H.264 NALs, hex |
-| **MCP server** | `mcp_server.py` | 62 tools over stdio JSON-RPC, stdlib only |
+| **MCP server** | `mcp_server.py` | 66 tools over stdio JSON-RPC, stdlib only |
 | **Ollama connector** | `ollama_agent.py` | local models drive the same tools, no API cost |
 | Live preview | `server.py` + `web/` | hot reload, scrub, step, thirds grid |
-| CLI | `cli.py` | render, sheet, probe, track, frame, preview, ingest, i2m, camera, preflight, avatar, puppet, key, fx, materials, assets, mesh, edit, critic, compare, bits, info |
+| CLI | `cli.py` | render, sheet, probe, track, frame, preview, ingest, i2m, camera, preflight, avatar, puppet, key, fx, materials, assets, mesh, edit, critic, compare, bits, vector, info |
 
 ### Next (highest value first)
 
@@ -124,16 +126,16 @@ The timeline, long the single biggest gap, is **done** as well — see
 ([ASSETS.md](ASSETS.md)), keying and compositing ([KEY.md](KEY.md)),
 the procedural material library ([MATERIALS.md](MATERIALS.md)), the
 Rust render core ([RUST.md](RUST.md)), the effects graph
-([FX.md](FX.md)), the diffusion bridge ([BRIDGE.md](BRIDGE.md)) and
-inter-frame APNG ([INTERFRAME.md](INTERFRAME.md)).
+([FX.md](FX.md)), the diffusion bridge ([BRIDGE.md](BRIDGE.md)),
+inter-frame APNG ([INTERFRAME.md](INTERFRAME.md)), SVG and Lottie import
+([VECTOR.md](VECTOR.md)) and bitmap-to-vector tracing
+([TRACE.md](TRACE.md)).
 
 | # | feature | why | difficulty |
 |---|---|---|---|
 | 1 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
 | 2 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
 | 3 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
-| 4 | **SVG / Lottie import** | designer output becomes a scene | medium |
-| 5 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
 
 ### Known limits of what *is* built
 
