@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 1515 assertions, 19 suites
+python3 tests/run_all.py                 # 1602 assertions, 20 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -387,6 +387,35 @@ polygonisation from a distance field to triangles, verified against
 closed-form volumes (unit sphere to 0.0% at resolution 128). See
 [ASSETS.md](ASSETS.md).
 
+## Putting two images together without saying so
+
+A composite gives itself away at the edge. `key.py` pulls the matte, recovers
+the edge, and blends in light rather than in numbers — three decisions that
+each have a right answer you can measure, not a slider to nudge.
+
+```python
+backing = key.suggest(plate)["colour"]      # ask the plate
+alpha   = key.chroma(plate, colour=backing)
+fg      = key.unmix(plate, alpha, backing)  # recover, don't subtract
+out     = key.over(fg, alpha, sky)          # blend in linear light
+key.quality(fg, alpha, backing)["verdict"]  # -> "clean"
+```
+
+A half-covered pixel is a *mixture* of subject and backing, so the subject's
+true colour is recoverable arithmetic: `(observed - backing*(1-a)) / a`. On
+the soft edge that beats a despill three to one (error **0.018 against
+0.062**), because despill removes light that belonged to the backing instead
+of returning the light that belonged to the subject. It also means despill
+*after* an unmix makes the edge worse, not better (0.056 → 0.085) — despill
+is for bounce in the core, where there is no coverage to divide by.
+
+And a pixel half covered by white over black is **0.7354**, not 0.5000.
+Blending encoded sRGB averages the wrong quantity, and the gap is the grey
+fringe around every badly composited edge. It is arithmetic, not taste.
+
+`quality()` scores the result in numbers and names the worst one, so a key
+can be checked by something that cannot look at it. See [KEY.md](KEY.md).
+
 ## Faults that are not in any frame
 
 Everything above makes *a shot*. `timeline.py` makes the film: shots in order,
@@ -490,6 +519,7 @@ skarla/
   timeline.py  many shots into a cut: transitions, tracks, ducked sound
   assets/      parametric trees, buildings, props, figures, camera moves
   meshio.py    import real geometry: OBJ/MTL, glTF 2.0, GLB
+  key.py       chroma/luma/difference mattes, edge unmix, linear composite
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
   ingest.py    decode, style profiles, scaffolding, matching, autotune
@@ -498,7 +528,7 @@ skarla/
   mcp_server.py / ollama_agent.py     transports
   codec/       apng.py  gif.py  ffmpeg.py
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         1515 assertions, no test framework needed
+tests/         1602 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 

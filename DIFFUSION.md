@@ -122,17 +122,21 @@ frame-to-frame change that motion explains. A deterministic render scores
 0.87–0.94; the same frames with per-frame noise score 0.22–0.50. See
 [FLOW.md](FLOW.md).
 
-### 3. Keying and compositing — roadmap
+### 3. Keying and compositing — **built**
 
-Chroma key, luma key and difference matting, with spill suppression and a
-premultiplied-alpha compositor. Essential for advertising and unavailable
-today: `image2motion` can only matte what the OS segmenter recognises as a
-subject.
+`skarla/key.py`: chroma, luma and difference mattes, matte cleanup, edge
+unmixing, spill suppression and a premultiplied-alpha compositor in linear
+light. `image2motion` is no longer limited to what the OS segmenter
+recognises as a subject.
 
-Architecture: `skarla/key.py` — `chroma_key(img, hue, tol, softness)`,
-`difference_key(img, plate)`, `spill_suppress`, `over(a, b)` in linear light
-with premultiplied alpha, and `despill_report()` measuring residual edge
-contamination.
+The part that was not in the plan and turned out to matter most is `unmix`.
+A half-covered pixel is a mixture of subject and backing, so the subject's
+colour is recoverable — `(observed - backing*(1-a)) / a` — rather than
+something to be approximated by pulling green out. Measured on a soft edge
+that is 0.018 error against despill's 0.062, and it means despill *after* an
+unmix makes the edge worse (0.056 → 0.085). `quality()` scores a key in
+numbers and names the worst fault, so an agent can check its own composite.
+See [KEY.md](KEY.md).
 
 ### 4. Procedural material library — roadmap
 
@@ -145,7 +149,7 @@ Architecture: `skarla/materials.py` — each material a function
 `(u, v, params) -> (albedo, roughness, normal, height)`, sampled by the
 rasteriser; plus `preview_sheet()` to see all of them at once.
 
-### 5. Composable asset library — roadmap
+### 5. Composable asset library — **built**
 
 The real blocker on "an LLM writes a video from a prompt". Today a model must
 author every polygon. With a library of parametric primitives — figures,

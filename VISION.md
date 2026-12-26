@@ -75,6 +75,7 @@ backend-agnostic. That layer is the genuinely novel part.
 | **The edit itself** | `timeline.py` | shots in order with transitions, tracks and ducked sound, plus a check for the faults no single frame contains |
 | **Composable assets** | `assets/` | an enumerable, fittable manifest of parametric geometry and camera moves, so a model composes instead of authoring polygons |
 | **Imported geometry** | `meshio.py` | OBJ/MTL, glTF 2.0 and GLB, because a believable human is modelled or scanned, never derived |
+| **Keying and compositing** | `key.py` | mattes, edge unmixing and a linear-light compositor, because a composite gives itself away at the edge |
 | **Polygonisation** | `sdf.mesh()` | surface nets from a distance field to triangles: organic form without seams |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
 | Audio synthesis | `audio.py` | oscillators, ADSR, filters, delay, reverb, limiter |
@@ -114,11 +115,12 @@ Items 1, 2, 6 and 12 of the original list are **done** and moved above: shadow
 mapping (PCF + normal-offset bias), sky and atmosphere, motion blur (shutter
 integral over `Scene.render_time`), and 2D character rigging (`puppet.py`).
 The timeline, long the single biggest gap, is **done** as well — see
-[TIMELINE.md](TIMELINE.md).
+[TIMELINE.md](TIMELINE.md) — along with the composable asset library
+([ASSETS.md](ASSETS.md)) and keying and compositing ([KEY.md](KEY.md)).
 
 | # | feature | why | difficulty |
 |---|---|---|---|
-| 1 | **Effects graph ("after effects")** | composited node chain: glow, distort, keying, track-to-layer | medium |
+| 1 | **Effects graph ("after effects")** | composited node chain: glow, distort, track-to-layer — keying itself is now built | medium |
 | 2 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
 | 3 | **Rust render core** | 0.16–0.30 s/frame today, so a 30s clip is minutes; frames are pure functions so they parallelise perfectly | hard but mechanical |
 | 4 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |

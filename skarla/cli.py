@@ -336,6 +336,43 @@ def cmd_physics(args):
     return 1
 
 
+def cmd_key(args):
+    """Key a plate, composite it, and report the matte's faults in numbers."""
+    import numpy as np
+
+    from . import key
+    img = key.read(args.image)
+    if args.analyse:
+        for k, v in key.suggest(img).items():
+            print(f"  {k:<11} {v}")
+        return 0
+    backing = key.suggest(img)["colour"]
+    alpha = (key.difference(img, key.read(args.plate)) if args.plate
+             else key.chroma(img, colour=backing, tolerance=args.tolerance,
+                             core=args.core))
+    alpha = key.clean_matte(alpha, fill_holes=128, drop_specks=64,
+                            choke=args.choke, soften=args.soften)
+    fg = img if args.no_unmix else key.unmix(img, alpha, backing)
+    rep = key.quality(fg, alpha, backing)
+    for k in ("subject_fraction", "backing_fraction", "edge_fraction",
+              "edge_spill", "core_spill", "holes", "specks", "verdict"):
+        print(f"  {k:<18} {rep[k]}")
+    for f in rep["faults"]:
+        print(f"  ! {f}")
+    from PIL import Image
+    if args.matte:
+        Image.fromarray((np.clip(alpha, 0, 1) * 255 + 0.5).astype("uint8"),
+                        "L").save(args.matte)
+        print(f"\nwrote {args.matte}")
+    if args.output:
+        out = (key.over(fg, alpha, key.read(args.background))
+               if args.background else key.premultiply(fg, alpha))
+        Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype("uint8"),
+                        "RGB").save(args.output)
+        print(f"wrote {args.output}")
+    return 0 if rep["ok"] else 1
+
+
 def cmd_assets(args):
     """List, describe or preview the parametric asset catalogue."""
     from . import assets
@@ -733,6 +770,22 @@ def build_parser():
     ph.add_argument("--per-frame-only", action="store_true",
                     help="skip the swept check, to show what it would miss")
     ph.set_defaults(fn=cmd_physics, attr=None, duration=None, fps=None, ss=None)
+
+    ky = sub.add_parser("key", help="key a green/blue screen and composite it")
+    ky.add_argument("image")
+    ky.add_argument("--analyse", action="store_true",
+                    help="only report what the backing is")
+    ky.add_argument("-b", "--background", help="plate to composite over")
+    ky.add_argument("-o", "--output", help="write the composite here")
+    ky.add_argument("--matte", help="write the alpha here as greyscale")
+    ky.add_argument("--plate", help="clean plate, for a difference matte")
+    ky.add_argument("--tolerance", type=float)
+    ky.add_argument("--core", type=float, default=0.45)
+    ky.add_argument("--choke", type=float, default=0.0)
+    ky.add_argument("--soften", type=float, default=0.0)
+    ky.add_argument("--no-unmix", action="store_true",
+                    help="skip edge colour recovery")
+    ky.set_defaults(fn=cmd_key, attr=None, duration=None, fps=None, ss=None)
 
     asp = sub.add_parser("assets", help="the parametric asset catalogue")
     asp.add_argument("name", nargs="?", help="one asset, in detail")

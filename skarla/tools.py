@@ -1069,6 +1069,69 @@ def t_reference_compare(scene=None, clip=None, library="references", tag=None,
                          "tolerance=library.tolerance(tag) to make_photographic"})
 
 
+# -- keying ---------------------------------------------------------------
+@tool("key_analyse", "Read a green/blue-screen plate and say what it is: the "
+      "backing colour measured off the frame, how pure and how evenly lit it "
+      "is, and the tolerance to start from. Call this BEFORE keying -- the "
+      "numbers come from the plate, so nobody has to guess a hue.",
+      S(image=STR))
+def t_key_analyse(image=None):
+    from . import key
+    if not image:
+        return _txt("give an image path")
+    img = key.read(_path(image))
+    return _txt({**key.suggest(img),
+                 "next": "pass these to key_pull, or let it read them again"})
+
+
+@tool("key_pull", "Key a plate and composite it over a background. Does the "
+      "whole chain: find the backing, pull the matte, fill pinholes, unmix "
+      "the soft edge so hair has no green halo, and composite in LINEAR "
+      "light. Returns a numeric quality report naming the worst remaining "
+      "fault, so you can judge the key without looking at it.",
+      S(image=STR, background=STR, output=STR, matte_output=STR,
+        colour=ARR_NUM, tolerance=NUM, softness=NUM, core=NUM, choke=NUM,
+        soften=NUM, unmix=BOOL, despill=BOOL, plate=STR),
+      returns_image=True)
+def t_key_pull(image=None, background=None, output=None, matte_output=None,
+               colour=None, tolerance=None, softness=1.0, core=0.45,
+               choke=0.0, soften=0.0, unmix=True, despill=False, plate=None):
+    import numpy as _np
+
+    from . import key
+    if not image:
+        return _txt("give an image path")
+    img = key.read(_path(image))
+    backing = tuple(colour) if colour else key.suggest(img)["colour"]
+    if plate:
+        alpha = key.difference(img, key.read(_path(plate)))
+    else:
+        alpha = key.chroma(img, colour=backing, tolerance=tolerance,
+                           softness=float(softness), core=float(core))
+    alpha = key.clean_matte(alpha, fill_holes=128, drop_specks=64,
+                            choke=float(choke), soften=float(soften))
+    fg = key.unmix(img, alpha, backing) if unmix else img
+    if despill:
+        fg = key.despill(fg, alpha, backing)
+    report = key.quality(fg, alpha, backing)
+    from PIL import Image
+    if matte_output:
+        Image.fromarray((_np.clip(alpha, 0, 1) * 255 + 0.5).astype("uint8"),
+                        "L").save(_path(matte_output))
+    if background:
+        out = key.over(fg, alpha, key.read(_path(background)))
+    else:
+        out = key.premultiply(fg, alpha)
+    pil = Image.fromarray((_np.clip(out, 0, 1) * 255 + 0.5).astype("uint8"),
+                          "RGB")
+    if output:
+        pil.save(_path(output))
+    report["note"] = ("despill after an unmix over-corrects the edge; use it "
+                      "only for bounce in the core")
+    return _img(pil) if output is None else _txt(
+        {"written": _path(output), **report})
+
+
 # -- composing from assets ------------------------------------------------
 @tool("asset_catalog", "List every parametric asset you can build -- trees, "
       "rocks, ground, buildings, walls, fences, props, human figures -- with "
