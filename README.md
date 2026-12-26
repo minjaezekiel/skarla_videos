@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 1770 assertions, 22 suites
+python3 tests/run_all.py                 # 1916 assertions, 23 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -493,6 +493,48 @@ fringe around every badly composited edge. It is arithmetic, not taste.
 `quality()` scores the result in numbers and names the worst one, so a key
 can be checked by something that cannot look at it. See [KEY.md](KEY.md).
 
+## A comp you can check before you render it
+
+`fx.py` is the node graph above all of it: key a plate, blur it, glow it,
+warp it, pin it to something that is moving, lay it over a background.
+Twenty-six operators, and a graph that is **still a pure function of time**.
+
+```python
+g = fx.Graph(960, 540, fps=24, duration=4.0)
+cut  = g.add("key",  input=g.add("source", src="shots/actor.png"))
+soft = g.add("blur", input=cut, radius=fx.ramp(0, 6, 1.0, 3.0))
+g.output(g.add("over", layers=[g.add("gradient", end="#2b4a78"), soft]))
+
+g.check()     # free: cycles, dangling inputs, misspelt parameters
+g.profile(1)  # one frame: what each node cost, and what it changed
+g.write("out/comp.gif")
+```
+
+Between nodes an image is linear-light RGBA with colour already multiplied by
+alpha, and both halves earn their keep. Blur a straight-alpha subject and the
+filter drags whatever sits in the transparent region into the visible edge —
+measured at **+0.2763** of green cast on a plate a keyer had just finished
+with. Premultiplied, the same blur casts **0.000000**, because the multiply
+already destroyed the colour there. It also makes `over` a line with no
+division in it.
+
+Being a function of time is not decoration either. `retime` runs the branch
+above it at another rate by *asking for other instants* rather than
+interpolating frames, and `echo` reaches into the past the same way: a trail
+at t=1.0 asks for 0.7, 0.8, 0.9, 1.0 and nothing else.
+
+The part that pays for itself is `check()`. A misspelt parameter is an error
+with a suggestion, not a shrug; a graph with errors refuses to render at all.
+Then `profile()` renders one frame and reports per node how long it took **and
+how much of the picture it changed**, so a glow thresholded above every
+highlight in the shot reports `changed = 0.0` instead of needing a screenshot.
+Nodes with nothing time-varying above them are computed once for the whole
+render — 7 of 11 on a realistic comp, **199 node evaluations instead of 528**.
+
+It serialises to JSON, animation included, so an agent can write a comp as
+data, have it checked for microseconds, and only then pay to render it. See
+[FX.md](FX.md).
+
 ## Faults that are not in any frame
 
 Everything above makes *a shot*. `timeline.py` makes the film: shots in order,
@@ -570,6 +612,7 @@ frame     render one frame
 preview   live browser player with hot reload
 ingest    decode a video and measure its look
 compare   score a scene against a style profile
+fx        the effects graph: list, check, profile, render
 bits      show a media file's binary structure
 info      environment summary
 ```
@@ -598,6 +641,7 @@ skarla/
   meshio.py    import real geometry: OBJ/MTL, glTF 2.0, GLB
   key.py       chroma/luma/difference mattes, edge unmix, linear composite
   materials.py fourteen procedural surfaces: albedo, roughness, metal, relief
+  fx.py        the effects graph: 26 operators, checked before it is rendered
   fast.py      loads the optional Rust core; falls back in silence
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
@@ -608,7 +652,7 @@ skarla/
   codec/       apng.py  gif.py  ffmpeg.py
 rust/          the optional rasteriser core: no dependencies, not required
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         1770 assertions, no test framework needed
+tests/         1916 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 

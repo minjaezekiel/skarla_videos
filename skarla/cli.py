@@ -500,6 +500,71 @@ def cmd_edit(args):
     return 0
 
 
+def cmd_fx(args):
+    """Read, check, profile or render an effects graph written as JSON."""
+    import json
+
+    from . import fx
+    if args.ops:
+        for n in fx.ops():
+            o = fx.OPS[n]
+            ports = "layers*" if o.varargs else ",".join(o.inputs) or "-"
+            print(f"  {n:<11} {o.kind:<10} {ports:<14} {o.doc.splitlines()[0][:44]}")
+        return 0
+    if args.describe:
+        try:
+            d = fx.describe(args.describe)
+        except KeyError:
+            print(f"no operator {args.describe!r}; try `skarla fx --ops`")
+            return 1
+        print(f"  {d['name']}  ({d['kind']})\n  {d['doc']}")
+        print(f"  inputs: {d['inputs'] or 'none'}")
+        for k, v in sorted(d["params"].items()):
+            rng = ""
+            if v.get("choices"):
+                rng = "  one of " + "|".join(map(str, v["choices"]))
+            elif v.get("min") is not None or v.get("max") is not None:
+                rng = f"  [{v.get('min', '-')}..{v.get('max', '-')}]"
+            print(f"    {k:<13} = {v.get('default')!r:<12}{v.get('doc', '')}{rng}")
+        return 0
+    if not args.graph:
+        print("give a graph file, or --ops / --describe NAME")
+        return 1
+    with open(args.graph) as fh:
+        g = fx.from_json(fh.read())
+    faults = g.check()
+    print(fx.format_faults(faults))
+    if args.tree:
+        print()
+        print(g.tree())
+    errors = [f for f in faults if f.severity == "error"]
+    if args.profile is not None:
+        if errors:
+            return 1
+        print()
+        print(f"  {'node':<12}{'op':<12}{'ms':>8}{'share':>8}{'changed':>9}")
+        for r in g.profile(float(args.profile)):
+            print(f"  {r['node']:<12}{r['op']:<12}{r['ms']:>8.1f}"
+                  f"{r['share']:>8.3f}{str(r.get('changed', '-')):>9}"
+                  + ("  static" if r["static"] else ""))
+        return 0
+    if args.output:
+        if errors:
+            return 1
+        if args.duration:
+            g.duration = float(args.duration)
+        if args.fps:
+            g.fps = float(args.fps)
+        res = g.write(args.output)
+        print(f"\nwrote {res['file']}: {res['frames']} frames at {res['fps']:g}fps")
+        print(f"  {res['evaluations_planned']} node evaluations instead of "
+              f"{res['evaluations_without_cache']} ({res['saved']:.0%} saved)")
+        return 0
+    print()
+    print(json.dumps(g.cost(), indent=2))
+    return 1 if errors else 0
+
+
 def cmd_critic(args):
     """Report every measurable fault in a shot, worst first."""
     from . import critic
@@ -855,6 +920,24 @@ def build_parser():
     cr.add_argument("--build", action="store_true",
                     help="compile it with cargo")
     cr.set_defaults(fn=cmd_core, attr=None, duration=None, fps=None, ss=None)
+
+    fxp = sub.add_parser("fx", help="the effects graph: check, profile, render")
+    fxp.add_argument("graph", nargs="?", metavar="GRAPH.json",
+                     help="a graph written down with Graph.to_json()")
+    fxp.add_argument("--ops", action="store_true",
+                     help="list every operator")
+    fxp.add_argument("--describe", metavar="OP",
+                     help="one operator's inputs and parameters")
+    fxp.add_argument("--tree", action="store_true",
+                     help="print the graph as indented text")
+    fxp.add_argument("--profile", nargs="?", const="0.0", metavar="T",
+                     help="render one frame and report each node's cost")
+    fxp.add_argument("-o", "--output", metavar="FILE",
+                     help="render it to .gif/.apng/.mp4")
+    fxp.add_argument("--duration", type=float,
+                     help="override the graph's duration, in seconds")
+    fxp.add_argument("--fps", type=float, help="override the graph's frame rate")
+    fxp.set_defaults(fn=cmd_fx, attr=None, ss=None)
 
     mt = sub.add_parser("materials", help="the procedural material library")
     mt.add_argument("name", nargs="?", help="one material, in detail")

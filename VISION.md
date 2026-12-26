@@ -77,6 +77,7 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Imported geometry** | `meshio.py` | OBJ/MTL, glTF 2.0 and GLB, because a believable human is modelled or scanned, never derived |
 | **Keying and compositing** | `key.py` | mattes, edge unmixing and a linear-light compositor, because a composite gives itself away at the edge |
 | **Materials** | `materials.py` | fourteen procedural surfaces answering with roughness and metalness, not colour, because gloss is what separates a render from a photograph |
+| **Effects graph** | `fx.py` | 26 operators over linear premultiplied RGBA, still a pure function of time; cycles, dangling inputs and misspelt parameters found before a pixel is computed; static subtrees rendered once |
 | **The Rust core** | `rust/`, `fast.py` | the visibility pass in a dependency-free crate: optional, deterministic, and tested against the NumPy renderer that remains the reference |
 | **Polygonisation** | `sdf.mesh()` | surface nets from a distance field to triangles: organic form without seams |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
@@ -106,10 +107,10 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Texture synthesis** | `texture.py` | image quilting with minimum-error cuts; 1MP in 5s, deterministic, repetition measured by autocorrelation |
 | **Optical flow** | `flow.py` | pyramidal Lucas-Kanade; interpolation, retiming, and a flicker figure that measures what share of change is motion |
 | **Binary inspector** | `bitstream.py` | MP4 atoms, GIF blocks, PNG chunks + CRC, RIFF, H.264 NALs, hex |
-| **MCP server** | `mcp_server.py` | 36 tools over stdio JSON-RPC, stdlib only |
+| **MCP server** | `mcp_server.py` | 58 tools over stdio JSON-RPC, stdlib only |
 | **Ollama connector** | `ollama_agent.py` | local models drive the same tools, no API cost |
 | Live preview | `server.py` + `web/` | hot reload, scrub, step, thirds grid |
-| CLI | `cli.py` | render, sheet, probe, track, frame, preview, ingest, i2m, camera, preflight, avatar, puppet, compare, bits, info |
+| CLI | `cli.py` | render, sheet, probe, track, frame, preview, ingest, i2m, camera, preflight, avatar, puppet, key, fx, materials, assets, mesh, edit, critic, compare, bits, info |
 
 ### Next (highest value first)
 
@@ -119,17 +120,18 @@ integral over `Scene.render_time`), and 2D character rigging (`puppet.py`).
 The timeline, long the single biggest gap, is **done** as well — see
 [TIMELINE.md](TIMELINE.md) — along with the composable asset library
 ([ASSETS.md](ASSETS.md)), keying and compositing ([KEY.md](KEY.md)),
-the procedural material library ([MATERIALS.md](MATERIALS.md)) and the
-Rust render core ([RUST.md](RUST.md)).
+the procedural material library ([MATERIALS.md](MATERIALS.md)), the
+Rust render core ([RUST.md](RUST.md)) and the effects graph
+([FX.md](FX.md)).
 
 | # | feature | why | difficulty |
 |---|---|---|---|
-| 1 | **Effects graph ("after effects")** | composited node chain: glow, distort, track-to-layer — keying itself is now built | medium |
-| 2 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
-| 3 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
-| 4 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
-| 5 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
-| 6 | **SVG / Lottie import** | designer output becomes a scene | medium |
+| 1 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
+| 2 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
+| 3 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
+| 4 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
+| 5 | **SVG / Lottie import** | designer output becomes a scene | medium |
+| 6 | **Diffusion bridge** | import a generated still, measure it, attach it with provenance — see [DIFFUSION.md](DIFFUSION.md) §6 | medium |
 | 7 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
 
 ### Known limits of what *is* built
@@ -143,6 +145,7 @@ Not roadmap items so much as honest edges on shipped features:
 | **Avatar** | concatenative: it can only use mouth shapes present in the take, and cannot synthesise a viseme you never recorded |
 | **Image→motion** | depth is a heuristic (focus cue + layout prior) refined by the OS subject matte, not a learned monocular depth model |
 | **Puppet / motion** | entirely 2D. Angles transfer, out-of-plane rotation does not |
+| **Effects graph** | every node works at the graph's resolution: no region of interest, no infinite canvas, and no GPU. A 640x360 comp of eleven nodes runs at 243 ms/frame |
 | **Platform** | subject matte, face landmarks and body pose all go through macOS Vision. The rest is portable; those three are not |
 
 ### Out of scope for own rendering

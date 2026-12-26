@@ -21,7 +21,7 @@ licence agreement.
 ## Running the tests
 
 ```bash
-python3 tests/run_all.py            # all 22 suites, ~160s
+python3 tests/run_all.py            # all 23 suites, ~150s
 python3 tests/run_all.py rig camera # only matching suites
 python3 tests/test_rig_qc.py        # one suite, full output
 SKARLA_NO_RUST=1 python3 tests/run_all.py   # again, without the Rust core

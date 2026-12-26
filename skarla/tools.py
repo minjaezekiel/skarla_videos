@@ -1132,6 +1132,118 @@ def t_key_pull(image=None, background=None, output=None, matte_output=None,
         {"written": _path(output), **report})
 
 
+# -- the effects graph --------------------------------------------------------
+OBJ = {"type": "object"}
+
+
+def _fx_graph(graph):
+    """Accept a graph as an object, a JSON string, or a path to a .json file."""
+    from . import fx
+    if isinstance(graph, str):
+        txt = graph.strip()
+        if not txt.startswith("{"):
+            with open(_path(txt)) as fh:
+                txt = fh.read()
+        graph = json.loads(txt)
+    if not isinstance(graph, dict):
+        raise ValueError("graph must be an object, a JSON string or a path")
+    return fx.from_dict(graph)
+
+
+@tool("fx_operators", "List every effects-graph operator with its inputs and "
+      "parameters, as data. Read this BEFORE writing a graph: it is the whole "
+      "vocabulary, with each parameter's default, range and meaning, so "
+      "nothing has to be guessed or remembered.",
+      S(kind=STR, name=STR))
+def t_fx_operators(kind=None, name=None):
+    from . import fx
+    if name:
+        try:
+            return _txt(fx.describe(name))
+        except KeyError:
+            return _txt(f"no operator {name!r}. Have: {', '.join(fx.ops())}")
+    return _txt({"operators": {k: fx.describe(k) for k in fx.ops(kind)},
+                 "note": "a parameter may be a constant or an animation spec: "
+                         "{'anim':'ramp','from':0,'to':10,'start':0,'end':2,"
+                         "'ease':'in_out_sine'}, or 'keys'/'osc'/'wiggle'"})
+
+
+@tool("fx_check", "Check an effects graph WITHOUT rendering anything. Finds "
+      "cycles, unconnected inputs, misspelt parameters, values outside their "
+      "range, sources that do not exist and nodes nothing uses. Costs "
+      "microseconds where looking at the render costs minutes -- always call "
+      "this before fx_render.",
+      S(graph=OBJ, tree=BOOL))
+def t_fx_check(graph=None, tree=False):
+    from . import fx
+    if graph is None:
+        return _txt("give a graph: fx_operators tells you the vocabulary")
+    g = _fx_graph(graph)
+    faults = g.check()
+    out = {"ok": not any(f.severity == "error" for f in faults),
+           "faults": [{"node": f.node, "key": f.key, "severity": f.severity,
+                       "message": f.message, "fix": f.fix} for f in faults],
+           "cost": g.cost()}
+    if tree:
+        out["tree"] = g.tree()
+    return _txt(out)
+
+
+@tool("fx_profile", "Render ONE frame of an effects graph and report, per "
+      "node, how long it took and how much of the picture it actually "
+      "changed. A node that reports changed=0.0 did nothing -- a glow "
+      "thresholded above every highlight, an empty matte, a blur of radius "
+      "zero. Diagnoses a comp in numbers instead of screenshots.",
+      S(graph=OBJ, at=NUM))
+def t_fx_profile(graph=None, at=0.0):
+    if graph is None:
+        return _txt("give a graph")
+    g = _fx_graph(graph)
+    rows = g.profile(float(at))
+    dead = [r["node"] for r in rows if r.get("changed") == 0.0]
+    return _txt({"at": float(at), "nodes": rows,
+                 "total_ms": round(sum(r["ms"] for r in rows), 1),
+                 "did_nothing": dead,
+                 "note": ("these nodes changed no pixels at this instant"
+                          if dead else "every node changed something")})
+
+
+@tool("fx_frame", "Render one frame of an effects graph as an image. Use "
+      "fx_check and fx_profile first -- they are free and this is not.",
+      S(graph=OBJ, at=NUM, output=STR, alpha=BOOL), returns_image=True)
+def t_fx_frame(graph=None, at=0.0, output=None, alpha=False):
+    if graph is None:
+        return _txt("give a graph")
+    g = _fx_graph(graph)
+    bad = [str(f) for f in g.check() if f.severity == "error"]
+    if bad:
+        return _txt({"refused": "the graph has errors", "faults": bad})
+    pil = g.image(float(at), alpha=bool(alpha))
+    if output:
+        pil.save(_path(output))
+        return _txt({"written": _path(output), "size": pil.size})
+    return _img(pil)
+
+
+@tool("fx_render", "Render an effects graph to a file. Reports what the "
+      "static-node caching saved, in node evaluations.",
+      S(graph=OBJ, output=STR, duration=NUM, fps=NUM))
+def t_fx_render(graph=None, output=None, duration=None, fps=None):
+    if not output:
+        return _txt("give an output path: .gif, .apng, or .mp4 with ffmpeg")
+    g = _fx_graph(graph)
+    bad = [str(f) for f in g.check() if f.severity == "error"]
+    if bad:
+        return _txt({"refused": "the graph has errors", "faults": bad})
+    if duration:
+        g.duration = float(duration)
+    if fps:
+        g.fps = float(fps)
+    if g.duration is None:
+        return _txt("give a duration, in seconds")
+    return _txt(g.write(_path(output)))
+
+
 # -- composing from assets ------------------------------------------------
 @tool("asset_catalog", "List every parametric asset you can build -- trees, "
       "rocks, ground, buildings, walls, fences, props, human figures -- with "

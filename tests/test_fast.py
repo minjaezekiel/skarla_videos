@@ -29,7 +29,7 @@ share the projection, the culling, the shading and the post chain. What
 catches those is the rest of the suite, which asserts against analytic
 answers, run once on each backend: `SKARLA_NO_RUST=1 python3
 tests/run_all.py` as well as the ordinary run. Measured at the time of
-writing: 1770 assertions with the core, 1719 without it, no failures
+writing: 1916 assertions with the core, 1865 without it, no failures
 either way.
 
 They are skipped, not failed, when the core is not built: it is optional,
