@@ -138,7 +138,14 @@ nearest-neighbour lookup over a patch index of real photographs, which is
 *exactly* the score of the kernel-smoothed data distribution and needs no
 trained weights. The design is in [SYNTHESIS.md](SYNTHESIS.md); what is
 settled, what is not, and what to go and read is in
-[PROBLEM.md](PROBLEM.md), kept honest and updated as results come in.
+[PROBLEM.md](PROBLEM.md), kept honest and updated as results come in — it
+records the measurement errors that produced two retracted findings as
+carefully as it records the findings that survived. One result from it is
+worth stating here, because it inverted the plan: a rendered frame carries
+*more* high-frequency energy than a photograph, not less, so the pipeline
+now fits and applies the reference material's own lens roll-off before
+retrieval instead of sharpening afterwards. That is
+[SPECTRUM.md](SPECTRUM.md).
 
 
 | | diffusion | skarla |

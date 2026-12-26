@@ -340,7 +340,7 @@ multi-resolution formulation in Barnes' thesis.
 
 ---
 
-## Problem 4 — temporal coherence — **built, and weaker than claimed**
+## Problem 4 — temporal coherence — **resolved: keep the seed, drop the bonus**
 
 **Statement.** Was: untested. Each frame retrieved independently will shimmer,
 because a surface's nearest patch changes between frames even when the
@@ -456,6 +456,42 @@ positions, so at stride 2 a sub-pixel flow is rounded to the nearest
 preserve. Sub-pixel warping of the field is the obvious fix and is not
 done.
 
+**Resolved, by separating the two things the warm start does.** The
+sweep above confounded them. Carrying a field forward does two
+independent jobs: it *seeds* the next frame's search from a good guess,
+and it *holds* patches whose carried distance is within `(1 + lam)` of
+the best found. `lam = 0` keeps the seeding and switches the holding
+off, which is the control the earlier run never had. Six consecutive
+frames of `anime3.mp4` at 854x480 against a 1.31M-entry bank, scored
+with `nss.pool_distance` so the sequence is judged collectively:
+
+| route | secs | shimmer | x floor | pooled nss | hf | held |
+|---|---:|---:|---:|---:|---:|---|
+| anchor | — | 0.00584 | 1.00 | 2.131 | 0.1649 | — |
+| independent | 214.5 | 0.00527 | 0.90 | 2.000 | 0.0590 | — |
+| **warm, lam 0.0** | 236.3 | **0.00408** | **0.70** | **1.965** | 0.0500 | **0%** |
+| warm, lam 0.25 | 260.9 | 0.00404 | 0.69 | 1.970 | 0.0504 | 63–96% |
+| warm, lam 0.60 | 244.9 | 0.00404 | 0.69 | 1.971 | 0.0505 | 66–98% |
+
+**The whole effect is in the seed.** `lam = 0` holds not one position
+out of 205,000 and still removes 23% of the shimmer, while raising the
+hold rate to 98% buys a further 1% and costs 10–20% more time. The
+mechanism is not persistence; it is that PatchMatch's trajectory is
+path-dependent, so two frames started from the same field converge to
+similar fields even when neither keeps a single patch. Coherence comes
+from the search, not from the memory.
+
+This also retires the sub-pixel `warp_field` complaint above. Rounding
+to integer patch positions degrades the *hold rate*, and the hold rate
+turns out not to matter, so sub-pixel warping would be work spent on the
+half of the mechanism that does nothing. The recommendation is the
+simpler one: default `lam = 0`, keep `warp_field` as a seed, and leave
+`hysteresis` available but off.
+
+What remains open here is the `hf` column, not the shimmer column: every
+route overshoots, 0.1649 down to 0.0500 against the reference's 0.125.
+That is problem 7, and it is handled there.
+
 **Directions to read.** Bousseau et al. 2007 on temporally coherent
 stylisation; Kwatra et al. 2005 texture optimisation extended over time;
 *Stylizing Video by Example* (Jamriška et al. 2019) — very close to this
@@ -541,6 +577,122 @@ sensor plus a reconstruction filter. So the thing that reads as
 rather than missing detail — the opposite of what the architecture was
 built to fix.
 
+**What was built: `skarla/spectrum.py`.** A camera's modulation transfer
+function is the combined frequency response of everything between the
+scene and the file — lens diffraction, the optical low-pass filter, the
+finite area of a photosite, the demosaic — and it rolls off smoothly to
+near zero at Nyquist. A renderer that point-samples has none of it, so
+energy above Nyquist folds back as aliasing instead of being attenuated
+on the way in. The module measures the roll-off the reference set
+actually has and applies it to the anchor before retrieval:
+
+1. Azimuthally average the power spectrum into radial bins, out to the
+   corner at `r = sqrt(2)`, using the radius convention `nss.hf_ratio`
+   uses so the two modules agree about where the top octave begins.
+2. Normalise each curve by its **mid-band** energy — the band
+   `hf_ratio` divides by — so neither brightness nor global contrast
+   leaks into the measured shape. Only the slope survives.
+3. The amplitude gain carrying one shape to the other is the square root
+   of their ratio, since power goes as amplitude squared. Anchor it to 1
+   across the mid band and below, smooth it, and make it monotone
+   non-increasing, because a real MTF is and because per-bin ratios are
+   noisy enough to comb-filter if trusted literally.
+4. Clip it to **at most 1 everywhere**. This is the whole difference
+   between modelling a lens and inventing detail: a filter that boosts a
+   deficient band amplifies whatever noise lives there, which is how an
+   image gets worse while its numbers improve.
+
+Applied radially and zero-phase, so it blurs without moving an edge —
+checked directly on a step, whose 50% crossing stays at x=63 with a
+symmetric residual of 4.8e-7. That matters because the anchor has to
+stay pixel-aligned with a flow field measured before filtering.
+
+**Measured, on six frames of `anime3.mp4` against the reference clip.**
+The fit takes 0.29 s.
+
+| alpha | octave | hf_ratio | pooled nss |
+|---:|---:|---:|---:|
+| 0.00 (raw) | 0.0036 | 0.1649 | 2.131 |
+| 0.50 | 0.0032 | 0.1381 | 2.089 |
+| **1.00** | 0.0029 | **0.1188** | **2.054** |
+| 1.50 | 0.0026 | 0.1040 | 2.035 |
+| 2.00 | 0.0023 | 0.0922 | 2.023 |
+
+At `alpha = 1` the anchor lands on the reference's `hf_ratio` almost
+exactly — 0.1188 against 0.1252 for held-out reference frames — and the
+natural-scene distance improves without retrieval being involved at all.
+
+Three controls, because a low-pass improving a sharpness statistic is
+not news:
+
+- **It is not "any blur helps".** A Lanczos 2x down-and-up, which
+  destroys `hf_ratio` to 0.0097, makes the distance *worse* (2.224
+  against 2.131 raw). The shaped roll-off is doing something a generic
+  blur does not.
+- **It does not memorise the clip it was fitted on.** The filter fitted
+  on frames 1–6 and applied to unseen frames 7–10 moves them 0.1675 →
+  0.1207 and 2.235 → 2.136.
+- **It is a no-op on an image that already matches.** Fitted from a
+  reference frame to its own set, it leaves the distance at 1.121 →
+  1.122 and `hf_ratio` at 0.0896 → 0.0896.
+
+**And then the claim that matters failed.** Measuring the anchor's own
+score after filtering proves only that a low-pass changes a spectrum.
+The actual claim was that retrieval wastes its budget fighting aliasing,
+and that an anchor already on the reference's roll-off would let it fix
+something else. The 2x2 that separates prefiltering from retrieval —
+same bank, same search, one 854x480 frame of `anime3.mp4` — says no:
+
+| anchor | anchor nss | anchor hf | out nss | out hf | out octave |
+|---|---:|---:|---:|---:|---:|
+| raw | 5.743 | 0.1644 | **3.076** | 0.0577 | 0.00034 |
+| alpha 0.5 | 4.855 | 0.1386 | 3.096 | 0.0576 | 0.00034 |
+| alpha 1.0 | 4.392 | 0.1200 | 3.114 | 0.0575 | 0.00034 |
+| alpha 2.0 | 3.945 | 0.0942 | 3.130 | 0.0575 | 0.00034 |
+
+Prefiltering buys 24% on the anchor. Retrieval buys 46%. **They do not
+compose.** The output's `hf_ratio` is 0.0575–0.0577 and its top-octave
+fraction is 0.00034 in every arm, identical to five decimal places,
+whatever spectrum the anchor arrived with. Retrieval does not inherit
+the anchor's spectrum; it overwrites it with the bank's, and then the
+aggregation step decides the result.
+
+So the blur is strictly a property of **overlapping-patch averaging** —
+problems 1 and 6 — and that is now established by elimination rather
+than argued. No amount of work on the anchor's spectrum will move it.
+
+Two smaller things fall out. First, prefiltering mildly *hurts* the
+output, monotonically in alpha (3.076, 3.096, 3.114, 3.130). A plausible
+mechanism is that the anchor's high frequencies are what PatchMatch
+discriminates candidates by, so attenuating them makes the query less
+distinctive — untested, and the test is cheap: record the mean matched
+`d2` against alpha. Second, the prefilter is still worth keeping for the
+case where retrieval is skipped, since it is 24% for 0.29 s.
+
+**Problem 8's control variable, used as an actuator, is a trap.** The
+obvious follow-up — refine, then drive the output's top octave back to
+the bank's figure — was run, and it is the module's own warning arriving
+in person:
+
+| route | nss | hf_ratio | octave |
+|---|---:|---:|---:|
+| output, raw anchor | 3.076 | 0.0577 | 0.00034 |
+| the same, octave-matched to the bank | **5.910** | **0.5362** | 0.00311 |
+
+It hits the target to within 0.3% and nearly doubles the distance, with
+`hf_ratio` at 4.5x the reference's 0.118. Raising a band with nothing
+left in it amplifies the noise that remains. `octave()` is sound as a
+target to compare against and unsound as a corrector in the boost
+direction; the measurement is now in its docstring.
+
+**Still open.** The metric keeps improving past the point where
+`hf_ratio` matches: `alpha = 2` scores better (2.023) while sitting at
+0.0922, well below the reference's 0.125. Either the distance partly
+rewards softness, or the mid band is also mis-shaped and a monotone
+MTF-style filter is the wrong family to fix it with. The honest reading
+is that `alpha = 1` is the defensible setting — it is the one with a
+measured target — and anything beyond it is tuning to the metric.
+
 **Why it matters more than it sounds.** Every sweep so far has been
 adding detail to an image that already has too much of it in the wrong
 places. If this is right, the first move on a render is to *remove*
@@ -573,6 +725,21 @@ not the objective. It is not even monotonically related to the
 objective. What is the right knob? Right now the parameters (`gain`,
 `vp`, `cap`, `keep`) are all energy controls, and none of them is a
 statistics control.
+
+**What was built.** `spectrum.octave()` measures the fraction of a
+frame's power sitting in its top octave, and `spectrum.match_octave()`
+drives an image to a target value of it — solving for the band gain in
+closed form, then re-solving twice on whatever the smooth shoulder left
+behind, since a brick wall in the frequency domain rings in the spatial
+one. Unlike `detail_x`, which compares an image to itself one step ago,
+this is a property of the distribution, so the target can be measured
+off the bank and held to. `Filter.at(alpha)` gives the same thing as a
+continuous knob, `H(r)**alpha`, with 0 the untouched anchor and 1 the
+reference's own spectrum.
+
+That is a control variable, not yet a demonstration that steering by it
+beats steering by energy. The sweep that would show it is the one in
+problem 7.
 
 **What would settle it.** A parameterisation whose knob is
 distributional: match the output's MSCN distribution to the reference's
@@ -714,6 +881,20 @@ Note also that the two formulations disagree at jitter 0.25 (1.548
 against 1.174) while agreeing everywhere else. At 99 blocks for 36
 features the `niqe` mode is still marginal, so single rows should not be
 read to three digits; only the shape of the curve should be.
+
+**One residual signal, recorded rather than claimed.** The rank arm on
+the same full frame, which is unconfounded — identical search, identical
+frame, only the starting rank moved — gives rank 0 at 1.594, rank 4 at
+**1.645**, rank 16 at **1.516**. The rank-16 row is better than rank 0,
+which is the direction the refuted story predicted, and rank 4 is worse,
+which is not. A non-monotone 0.08 spread is inside the noise floor just
+demonstrated by the two formulations disagreeing by 0.37 on one row. So
+there may be a small real effect from skipping the nearest match, and
+this measurement cannot see it. Settling it needs a reference model
+fitted to clear `3 * dim` blocks on the candidate too, which means
+either 16-pixel blocks or pooling over a clip — both available now, via
+`nss.auto_block` and `nss.pool_distance`, and neither yet applied to
+this question.
 
 *"Searching harder makes the picture worse."* Also gone. On a full
 frame with 99 blocks:

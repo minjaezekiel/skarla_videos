@@ -290,9 +290,10 @@ Ordered so that each one is useless if the previous one did not work.
 | 2 | annealed Langevin from pure noise | reproduces an exemplar's texture statistics within the tolerance `realism.py` already uses |
 | 3 | conditioning on a structure map | output keeps the structure (edge IoU > 0.8) while gaining detail |
 | 4 | detail on a skarla render | `realism.score` of the refined frame beats the raw render, with the geometry unmoved |
-| 5 | temporal, along flow | `flow.stability` no worse than the source render's — **first measurement done**: a warm-started field shimmers measurably less on a still frame than two independent searches of it, and costs fewer distance checks |
+| 5 | temporal, along flow | `flow.stability` no worse than the source render's — **done**: a warm-started field shimmers at 0.70x the rendered anchor's own floor, against 0.90x for independent searches. The hold bonus contributes 1% of that and the seed contributes the rest |
 | 6 | an objective grain cannot fake | ranks real > refined > raw > grain-only on held-out frames — **done, `nss.py`**: 2.893 / 5.122 / 6.389 / 43.572 |
 | 7 | a frame in seconds, not hours | PatchMatch within 25% of exact distance — **done**: 1,330 s exact against ~15 s, on a 2.0 M-entry bank |
+| 8 | the anchor on the reference's own spectrum | `hf_ratio` within 10% of the reference set's — **done, `spectrum.py`**: 0.1649 → 0.1188 against 0.1252 held out, fitted in 0.29 s |
 
 Milestone 4 is the one that justifies the work. If retrieval-Langevin
 cannot make a procedural frame measurably more photographic while leaving
