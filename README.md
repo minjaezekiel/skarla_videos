@@ -131,6 +131,16 @@ operation. Numbers are free. Measure first; look only to judge craft. This is
 the design position the whole toolkit is built on, and it is argued in full,
 with its limits and what would falsify it, in [MEASURE.md](MEASURE.md).
 
+**3. Where photorealism is being worked on.** Rendering gets you exact
+geometry and the wrong surfaces. The current line of work is
+retrieval-guided synthesis — a sampler whose score comes from
+nearest-neighbour lookup over a patch index of real photographs, which is
+*exactly* the score of the kernel-smoothed data distribution and needs no
+trained weights. The design is in [SYNTHESIS.md](SYNTHESIS.md); what is
+settled, what is not, and what to go and read is in
+[PROBLEM.md](PROBLEM.md), kept honest and updated as results come in.
+
+
 | | diffusion | skarla |
 |---|---|---|
 | cost per second | GPU-minutes | CPU-milliseconds |

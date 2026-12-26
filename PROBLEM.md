@@ -1,0 +1,736 @@
+# Open problems: retrieval-guided synthesis
+
+**A research brief.** What is settled, what is not, and what to go and read.
+
+Companion to [SYNTHESIS.md](SYNTHESIS.md). Written so it can be worked on
+by someone who has not read the code.
+
+---
+
+## Where it stands
+
+The mechanism is built and works. `skarla/synth.py`, about 500 lines of
+numpy, no trained weights, no GPU.
+
+**Settled, with numbers.**
+
+| claim | evidence |
+|---|---|
+| retrieval *is* the score of the kernel-smoothed data distribution | 8.4e-10 against a numerical gradient of `log p_σ` |
+| the posterior mean is a strong denoiser | +18.7 dB at σ=0.05, +26.1 dB at σ=0.40, on a held-out frame |
+| detail transfers while geometry is held exactly | detail ×2.4, drift 0.035, colour drift 0.001 |
+| **the index decides realism, not the sampler** | same code, same settings: procedural index → realism 0.082 (*worse* than the 0.118 render); real-footage index → **0.211** |
+
+That last row is the result the whole brief hangs on. Nothing about the
+algorithm changed between those two numbers. Only the contents of the
+index did.
+
+**Three bugs, each found by measurement rather than by looking, each
+worth knowing because they are the natural mistakes.**
+
+1. Langevin with two iterations per rung returns confetti: the injected
+   noise outweighs the drift 2.6× at σ=0.5, and Song & Ermon run ~100
+   iterations per rung to absorb that. Replaced with the ancestral
+   sampler, which is exact here because retrieval gives the exact
+   posterior mean, and converges in one pass.
+2. Matching raw patches turns a purple sunset beige, because the score is
+   correctly pulling toward an index that happens to be grey stone.
+   Normalising each patch by its own mean and contrast fixes it and
+   multiplies the effective index size, since every entry then serves
+   every colour.
+3. The softmax temperature cannot be carried over from pixel space once
+   patches are normalised. First attempt was 10⁶ too cold — an argmax,
+   which copied one patch and tiled it. Second was too hot — a flat
+   average of all twelve. Fixed by **removing the parameter**: bisect the
+   per-patch temperature to hit a target `exp(entropy(w))`, which is
+   t-SNE's perplexity calibration. Scale-invariant over 8 orders of
+   magnitude.
+
+---
+
+## What the architecture already answers
+
+Worth stating so nobody researches a solved problem.
+
+The classical objection to local patch priors is **global coherence**: a
+12×12 patch has a 12-pixel receptive field and cannot know that the thing
+it is part of is a face. A diffusion U-Net has a global receptive field,
+and that is a large part of what the training buys.
+
+Here, global coherence comes from somewhere else entirely — **the
+procedural render supplies it**. Geometry, layout, camera, motion and
+timing are produced exactly, by code, and back-projection pins everything
+coarser than a chosen radius to that render. The index is only ever asked
+"what does this surface look like close up".
+
+So the hard open problem in training-free synthesis is sidestepped rather
+than solved, and the remaining problems are narrower. They are also, in
+consequence, the ones actually worth money.
+
+---
+
+## Problem 1 — averaging is still the dominant blur
+
+**Statement.** Each output pixel is a weighted mean of up to p² patch
+opinions (144 at p=12). Even with perfectly sharp retrievals, a mean of
+144 plausible patches has less high-frequency energy than any one of
+them. Weighting by match confidence and rescaling the detail layer's
+contrast recovers some of it; neither is principled.
+
+**Why the obvious fix fails.** Taking the single best patch per pixel
+(winner-take-all) produces visible mosaic seams, which is why averaging
+was adopted in the first place.
+
+**Directions to read.**
+- Efros & Freeman 2001, *Image Quilting* — minimum-error boundary cut
+  through the overlap region. The classical answer, and it is a dynamic
+  program, so it is cheap.
+- Kwatra et al. 2003, *Graphcut Textures* — the same idea as a min-cut,
+  better seams.
+- Kwatra et al. 2005, *Texture Optimization* — an EM formulation that
+  alternates between patch assignment and image estimate; this is close
+  to what is implemented here and may just be the right objective.
+- Keywords: *minimum error boundary cut*, *graph cut texture synthesis*,
+  *patch-based optimisation EM*.
+
+**What was built, and what it measured.** Variance-preserving blending
+(Heitz & Neyret 2018) went in first, because it is one line and needs no
+extra compute. For weights normalised to sum to one, the plain average
+has its deviation from the local mean shrunk by `sqrt(sum(w**2))`;
+dividing that back out restores the variance exactly:
+
+    Y = mu + (m - mu) / sqrt(sum(w**2))
+
+and the factor is `sqrt(n_eff)` with `n_eff = (sum w)**2 / sum(w**2)` —
+the effective number of patches covering that pixel. So it is computed
+per pixel, not tuned, and it correctly weakens at the borders where
+fewer patches overlap. It is `synth._unpatch_weighted(..., vp=)`.
+
+Measured against the old confidence-weighted average, scored by the new
+metric from problem 2 (lower is better, real footage sits at 3.146):
+
+| aggregation | distance | `hf_ratio` | detail | drift | factor |
+|---|---|---|---|---|---|
+| real footage (target) | 3.146 | 0.125 | — | — | — |
+| raw render | 6.389 | 0.244 | 1.00 | — | — |
+| weighted average, gain 1 | **3.959** | 0.166 | 0.72 | 0.015 | — |
+| weighted average, gain 3 | 6.350 | 0.090 | 1.45 | 0.041 | — |
+| variance-preserving, capped at 2 | 4.161 | 0.129 | 0.87 | 0.019 | 2.00 |
+| variance-preserving, uncapped | 12.735 | 0.110 | 3.67 | 0.109 | 3.90 |
+
+Three things fall out of that table, and two of them were not expected.
+
+**The independence assumption is the binding one.** Heitz & Neyret blend
+*independent realisations*; the 144 patches covering a pixel are 144
+estimates of the same content, so they share signal and the true
+shrinkage is far less than `sqrt(n_eff)`. Uncapped, the correction
+triples the detail and triples the distance with it. Capped at 2 it is
+competitive. The cap is doing the work the correlation structure should
+be doing, which means the honest version of this needs the *effective*
+shrinkage measured rather than derived — the correlation between
+overlapping patch estimates is computable, and that is the next move.
+
+**On this anchor, blur is not the problem — aliasing is.** The raw
+render's `hf_ratio` is 0.244 against real footage's 0.125. It has
+*twice* the high-frequency energy of a photograph, because procedural
+geometry produces hard edges and the renderer's anti-aliasing is not a
+camera's. So "the averaging blurs it" was the wrong diagnosis for this
+image, and the sweep's winner has *less* detail than the render it came
+from (0.72×) while scoring much better. Problem 1 is real where the
+anchor is genuinely soft; it is not what limits this particular picture.
+
+**What retrieval actually buys is statistical, not energetic.** The
+winning run reduced detail and still moved from 6.389 to 3.959. The
+score improved because the *shape* of the local statistics became
+natural — MSCN tails and neighbour correlations — not because detail was
+added. That is a more interesting claim than the original one, and it
+suggests the right objective for aggregation is distributional
+agreement, not sharpness.
+
+**Test that would still settle the original question.** On an anchor
+that is genuinely soft (a real frame, blurred, so the missing detail is
+known), does seam-cut aggregation beat both routes on distance at equal
+drift? That isolates blur from aliasing, which the vista anchor does
+not.
+
+---
+
+## Problem 2 — a trustworthy objective for "photoreal" — **SOLVED**
+
+**The statement, as it stood.** This was the blocker: nothing else could
+be tuned until the metric stopped rewarding grain.
+
+`realism.score` is a no-reference statistic over black point, white
+point, clipping, highlight rolloff and the luma/chroma noise ratio. It is
+a good *camera* check and a bad *photograph* check. On the best run it
+reported **0.2504 for the refined render against 0.2452 for the real
+footage the index was built from** — an output cannot be more
+photographic than the photographs it was assembled out of, so the metric
+was being gamed, and `gain=3.0` winning every sweep said how.
+
+*(One correction to the first draft of this brief, which claimed the
+failure was that grain-only scored too high. Measured: `realism.score`
+ranks a grain-only render last, correctly, at 0.0042. Its actual failure
+is the row above — refined above real — which is subtler and worse,
+because it is the comparison every sweep is implicitly making.)*
+
+**The fix,** in `skarla/nss.py`, following Mittal, Soundararajan & Bovik's
+NIQE (2013) and the BRISQUE features (2012). Divide out the local
+contrast, then measure the *shape* of what is left:
+
+1. **MSCN.** `I' = (I - mu) / (sigma + C)` over a 7×7 Gaussian window.
+   This throws away brightness and contrast — the part a render gets
+   right trivially — and keeps only local distribution shape.
+2. **Eighteen numbers per scale.** A generalised Gaussian fitted to the
+   MSCN coefficients (2 parameters, by moment matching), and an
+   asymmetric generalised Gaussian fitted to the product of each
+   coefficient with its neighbour in four directions (4 each). Two
+   scales, so 36 in all.
+3. **Fitted per block**, keeping the sharpest 60%, so a handful of
+   photographs yields enough samples for a covariance.
+4. **Mahalanobis distance** to the reference Gaussian. Lower is better —
+   the opposite convention from `realism.score`, deliberately, so the two
+   cannot be confused.
+
+**Why grain cannot game it.** The pairwise products are the trap. In a
+natural image neighbouring coefficients co-vary, and the product
+distribution is asymmetric — neighbours agree more often than they
+disagree. Independent noise samples agree exactly as often as they
+disagree, so grain drives that asymmetry to zero and flattens the tails
+at the same time. Adding grain therefore moves an image *away* from the
+natural manifold while adding high-frequency energy, which is precisely
+the confusion that broke the old metric.
+
+**The gate, run on held-out frames** — the model fitted on real frames
+1–8, scored against frames 9–14 which it never saw:
+
+| image | Mahalanobis distance | `hf_ratio` |
+|---|---|---|
+| real footage, held out | **2.893** (6-frame mean 3.146) | 0.138 |
+| refined render | 5.122 | 0.351 |
+| raw render | 6.389 | 0.244 |
+| grain only | **43.572** | 1.332 |
+
+`real < refined < raw < grain` — **PASS**, and not narrowly: the
+grain-only render is 8.5× further out than anything else. The free
+sanity check, `hf_ratio` (top-octave over mid-band FFT energy), catches
+it independently at a 10× overshoot.
+
+**It immediately reversed a tuning decision.** Re-scoring the aggregation
+sweep, the setting the old metric liked best (`gain=3`, old score 0.1616)
+is the new metric's *worst* (distance 6.350), and the setting it liked
+least (`gain=1`, old score 0.0811) is the best (3.959). Every sweep run
+before this was optimising the wrong thing, as suspected.
+
+**Still open.** The metric is fitted to *these photographs*, not to
+photography. That is honest but narrow: a model fitted on one piece of
+footage will mark a correctly-rendered different scene as unnatural. A
+pooled model over a wider corpus, or the distance-to-manifold measure
+below, would generalise.
+
+**Worth reading next.** Lee, Pedersen & Mumford 2003, which found that
+high-contrast 3×3 natural patches concentrate on a 2-D Klein bottle
+inside the 7-sphere; Portilla & Simoncelli 2000, a texture model as joint
+wavelet statistics, which is both a metric and a synthesis method.
+
+---
+
+## Problem 3 — speed
+
+**Statement.** Exact k-NN is O(N) per query and every pixel is a query.
+Measured on a 72,000-entry index:
+
+| stride | 96×128 | extrapolated 1080p, 5 rungs |
+|---|---|---|
+| 1 | 14.0 s | **3.3 hours** |
+| 2 | 2.8 s | 0.6 h |
+| 3 | 1.3 s | 0.3 h |
+
+A frame of video has to cost seconds, not hours.
+
+**What was built.** `skarla/nnf.py`: a dense, coordinate-aware bank and
+PatchMatch over it (Barnes et al. 2009). Two details earned their place
+the hard way.
+
+*The bank has to be dense.* A randomly sampled index has no neighbours
+to propagate from, so entries are stored for **every** patch position of
+every source frame, laid out as one flat table where row
+`offset[j] + sy*wp[j] + sx` is position (sy, sx) of image j. Matches are
+then integers and propagation is arithmetic. Only the 32-dimensional
+projection is stored — 267 MB for 2.0 M entries, against 3.4 GB for the
+raw patches.
+
+*Whole-array shifts are not jump flooding.* The first version propagated
+by rolling the field one cell in each of four directions per pass. That
+moves information one cell per pass, and the query grid is 235 cells
+wide, so after four passes it was **11.2× worse** than exact search.
+Hopping by halving distances (128, 64, … 1) crosses the grid in
+`log2(width)` rounds at the same cost per round, and the long hops only
+need running on the first pass. That one change took the ratio from
+11.155 to 1.454.
+
+**Measured**, 2.0 M-entry bank (12 frames at 480×360), 41,125 queries
+per frame at stride 2:
+
+| route | time per frame | vs exact | match quality | exact matches |
+|---|---|---|---|---|
+| exact k-NN (matmul) | **1,276 s** | 1× | 1.000 | 100% |
+| PatchMatch, 2 passes | 10.5 s | **122×** | 1.454 | 8% |
+| PatchMatch, 4 passes | 14.9 s | 86× | 1.274 | 26% |
+| PatchMatch, 6 passes | 18.5 s | 69× | 1.234 | 32% |
+
+"Match quality" is the ratio of the found squared distance to the true
+nearest neighbour's, on a sample verified against brute force —
+`nnf.accuracy`, so the cost of being approximate is a number rather than
+a hope.
+
+**Still open, and this is the part to research.**
+
+1. ~~**Does an approximate match hurt the picture?**~~ **Answered, and
+   the answer inverts the question** — see problem 11 below. It helps.
+   One propagation pass, at 4% top-k recall, gives a *better* frame than
+   exact search, and output quality degrades monotonically as the search
+   improves. So the error budget is not "how much approximation can be
+   tolerated" but "how little search is enough", and 1.7 seconds against
+   176 is the real number.
+2. **1080p is still not seconds.** 480p costs 15 s; 1080p is nine times
+   the pixels, so ~135 s a frame, times the rungs. PatchMatch cut the
+   per-query cost by two orders of magnitude; the per-frame cost now
+   scales with pixel count and needs the next order from somewhere else.
+   Coarse-to-fine is the obvious source — solve the field at quarter
+   resolution and upsample it as the initialisation, which is standard
+   and not yet done here.
+3. **The per-query cost is still 500–900 distance checks.** Classic
+   PatchMatch quotes closer to 20, because its propagation is sequential
+   and ours is a vectorised approximation of it. A Rust kernel doing the
+   real sequential scan is the obvious fix and the project already has a
+   Rust core to put it in.
+
+**Directions to read.** Product quantisation (Jégou et al. 2011), HNSW
+(Malkov & Yashunin 2016); coherence-based synthesis (Ashikhmin 2001) —
+only consider candidates adjacent to the neighbours' matches; the
+multi-resolution formulation in Barnes' thesis.
+
+---
+
+## Problem 4 — temporal coherence — **built, and weaker than claimed**
+
+**Statement.** Was: untested. Each frame retrieved independently will shimmer,
+because a surface's nearest patch changes between frames even when the
+surface does not.
+
+**What was built.** `nnf.warp_field` carries a field to the next frame
+along `flow.py`'s output, and `nnf.hysteresis` keeps the carried-over
+patch where its distance is within `(1 + lam)` of the best found.
+`nnf.sequence` runs a whole shot that way: the first frame pays the full
+search, every later frame starts from its predecessor, warped.
+
+**Two bugs worth recording, because both produced encouraging numbers.**
+
+1. *The hysteresis bonus was subtracted from the stored distance.* So
+   the field reported distances below brute force's — ratio **0.838**,
+   which is arithmetically impossible and therefore easy to catch. A
+   smaller bonus would simply have looked like an improvement. The
+   stored distances become the softmax weights downstream, so the
+   corruption would have silently over-weighted whatever the bonus
+   favoured. Selection key and carried value are now separate.
+2. *The bonus was applied at seeding, then overwritten.* Two full passes
+   of propagation and random search found better matches everywhere and
+   forgot the preference: **0.0%** of positions kept their previous
+   patch, and warm match quality equalled cold (1.397 against 1.395).
+   The bonus was real; the search simply out-competed it. It now runs
+   *after* the search, which is the comparison that was always intended.
+
+**And one measurement error of method, which invalidated a whole run.**
+The first temporal test used the twelve frames already extracted for the
+index. Those were sampled *across* the video, not consecutively, so the
+flow between them was meaningless — mean |v| clipped at 90 px and a
+"shimmer floor" of 0.290, against 0.0075 for genuinely adjacent frames.
+Every temporal number from that run was noise. Extracting consecutive
+frames is a one-line change and checking that the flow is small is a
+one-line assertion; neither was done until the numbers looked wrong.
+
+**Measured**, on six consecutive frames, refining each against a
+1.6 M-entry bank. Shimmer is the frame-to-frame change that the flow
+does *not* explain — warp frame *n+1* back onto frame *n* and take the
+mean absolute difference, so real motion cancels and only flicker is
+left:
+
+| route | shimmer | vs the footage's own floor | NSS distance |
+|---|---|---|---|
+| source footage | 0.00752 | 1.00× | — |
+| refined, independent per frame | 0.00576 | 0.77× | **3.906** |
+| refined, warm-started, `lam` 0.0 | 0.00527 | 0.70× | 4.219 |
+| refined, warm-started, `lam` 0.25 | 0.00526 | 0.70× | 4.202 |
+| refined, warm-started, `lam` 0.60 | 0.00525 | 0.70× | 4.219 |
+
+**This does not support the claim this section used to make.** Warm
+starting buys a **9%** shimmer reduction over independent per-frame
+retrieval (0.00527 against 0.00576) and costs NSS quality (4.21 against
+3.91). Raising `lam` from 0 to 0.6 takes the fraction of positions
+holding their previous patch from 0% to 93% on the first step and
+changes shimmer by 0.4%. The mechanism works exactly as specified and
+the specification does not matter much.
+
+Two honest readings of that, and they are not exclusive.
+
+*The test may be the wrong one.* It refines **real footage**, whose
+anchor is already temporally coherent, so there was little shimmer to
+remove — both routes come out *below* the source's own floor, because
+back-projection pins the low frequencies and the detail comes from a
+static bank, which smooths in time by construction. The intended use is
+refining a **procedural render**, where the anchor is exactly coherent
+and any shimmer introduced is the method's own fault. That test has not
+been run and is the next thing to do.
+
+*Or the advantage may be smaller than claimed.* Overlap-averaging 144
+patches per pixel already averages away most of the per-patch choice, so
+which patch won matters less than the architecture assumed. If that is
+the explanation, then "temporal coherence is this method's clearest
+advantage over diffusion" is overstated, and this document should say
+so — which it now does.
+
+**What would settle it.** Render a procedurally-generated shot with
+exact known flow, refine it both ways, and measure shimmer against the
+render's own floor rather than footage's. If warm starting matters
+anywhere it matters there, where the anchor contributes no flicker of
+its own and all of it comes from retrieval.
+
+**A smaller finding, in passing.** The fraction of positions that hold
+their patch tracks the flow magnitude almost exactly inversely — flows
+of [0.47, 2.91, 1.43, 2.17, 1.11] px gave hold rates of
+[0.66, 0.08, 0.18, 0.09, 0.18]. `warp_field` rounds to integer patch
+positions, so at stride 2 a sub-pixel flow is rounded to the nearest
+2 px and fast motion destroys the correspondence it was supposed to
+preserve. Sub-pixel warping of the field is the obvious fix and is not
+done.
+
+**Directions to read.** Bousseau et al. 2007 on temporally coherent
+stylisation; Kwatra et al. 2005 texture optimisation extended over time;
+*Stylizing Video by Example* (Jamriška et al. 2019) — very close to this
+architecture, with a guide channel and temporal constraints.
+
+---
+
+## Problem 5 — the index is the model, and that has consequences
+
+**Statement.** "No trained weights" becomes "a large index of real
+images". That is a different cost, not an absent one: storage, and
+licensing and provenance for other people's pictures. Retrieval also
+copies by construction — the output genuinely contains fragments of the
+sources, which is a stronger claim than a diffusion model's statistical
+dependence on its training set.
+
+There is a measured reason to think the storage cost is modest. The
+intrinsic dimension of normalised 12×12 real patches, by PCA:
+
+| variance captured | dimensions needed |
+|---|---|
+| 90% | **8** of 432 |
+| 95% | 18 |
+| 99% | 61 |
+
+The patch manifold is low-dimensional, so coverage should saturate
+quickly. **Open question: how many photographs is enough?** Plot output
+quality against index size and find the knee. If it is a few hundred
+images, this is practical and the licensing is tractable. If it is a
+million, it is not.
+
+The provenance side is already half-built: `PatchIndex` records which
+source each entry came from, so an output can in principle carry a list
+of the images it drew on, and the toolkit already writes provenance into
+PNG `tEXt`.
+
+---
+
+## New problems, found by building the fixes
+
+Five of these did not exist before this round of work. Three are
+consequences of the fixes, which is the normal way of it; two are
+diagnoses that only became visible once there was a metric worth
+trusting.
+
+---
+
+### Problem 6 — the correlation between overlapping patch estimates
+
+**Statement.** Variance-preserving blending restores
+`sqrt(sum(w**2))` of lost variance on the assumption that the blended
+estimates are *independent*. They are not: all 144 patches covering a
+pixel are estimates of the same content, so they share signal, and the
+true shrinkage is somewhere between 1 (perfectly correlated, nothing
+lost) and `sqrt(n_eff)` (independent). Uncapped, the correction triples
+the detail and triples the distance to the natural manifold with it; at
+`cap=2` it is competitive. The cap is a fudge standing in for a quantity
+that is measurable.
+
+**What would settle it.** The pairwise correlation between the estimates
+covering one pixel is directly computable — they are all in hand at
+aggregation time. The variance of a weighted sum of correlated variables
+is `sum_i sum_j w_i w_j rho_ij sigma_i sigma_j`, so the exact correction
+factor is available for the price of one extra accumulation. The
+question is whether `rho` is stable enough across an image to estimate
+cheaply, or whether it has to be computed per pixel.
+
+**Keywords.** *effective sample size under correlation*, *Kish design
+effect*, *variance of correlated weighted means*.
+
+---
+
+### Problem 7 — the render is aliased, not blurred
+
+**Statement.** This reverses the premise of problem 1 for
+procedurally-rendered anchors, and it was invisible before the metric
+existed. The raw render's `hf_ratio` is **0.244** against real footage's
+**0.125**: it carries *twice* the high-frequency energy of a photograph.
+Procedural geometry produces mathematically hard edges, and the
+renderer's anti-aliasing is a box filter over samples, not a lens plus a
+sensor plus a reconstruction filter. So the thing that reads as
+"computer-generated" in a skarla frame may be excess high frequency
+rather than missing detail — the opposite of what the architecture was
+built to fix.
+
+**Why it matters more than it sounds.** Every sweep so far has been
+adding detail to an image that already has too much of it in the wrong
+places. If this is right, the first move on a render is to *remove*
+high-frequency energy with a camera-accurate reconstruction filter, and
+only then put photographic detail back.
+
+**Directions to read.** Lens MTF and the optical low-pass filter; sensor
+fill-factor as a box convolution; Mitchell-Netravali reconstruction
+filters; the sampled-signal treatment in Glassner's *Principles of
+Digital Image Synthesis*. skarla has `camera.py` already — the question
+is whether its MTF model is being applied at render time or only as a
+post effect.
+
+**Test.** Does applying a measured MTF to the raw render move
+`hf_ratio` to 0.125 and the NSS distance down, before any retrieval
+runs at all?
+
+---
+
+### Problem 8 — detail is the wrong control variable
+
+**Statement.** The winning run in the aggregation sweep has **less**
+high-frequency detail than the render it started from (0.72x) and is
+far closer to the natural manifold (3.959 against 6.389). Retrieval
+improved the picture by making the *shape* of its local statistics
+natural — MSCN tails, neighbour correlations — not by adding energy.
+
+So `detail_x`, which every sweep in this project has been steered by, is
+not the objective. It is not even monotonically related to the
+objective. What is the right knob? Right now the parameters (`gain`,
+`vp`, `cap`, `keep`) are all energy controls, and none of them is a
+statistics control.
+
+**What would settle it.** A parameterisation whose knob is
+distributional: match the output's MSCN distribution to the reference's
+directly, by histogram or by moment, rather than scaling the detail
+layer and hoping. That is close to Portilla & Simoncelli's synthesis
+formulation, where the parameters *are* the statistics.
+
+**Keywords.** *statistical constraint satisfaction*, *histogram
+matching in a steerable pyramid*, *Portilla-Simoncelli texture
+synthesis*.
+
+---
+
+### Problem 9 — the metric knows these photographs, not photography
+
+**Statement.** `nss.fit` builds a Gaussian over the statistics of
+whatever images it is given. On held-out frames of the same footage it
+reports 2.893 against the fit set's own spread, which is the result
+that passed the gate — but a model fitted on one piece of footage will
+mark a correctly-rendered *different* scene as unnatural, because grass
+and brick and skin do not share a covariance.
+
+This bounds how far the metric can be trusted. It is a reliable judge of
+"does this look like the footage in the index", which is the question
+synthesis is actually asking, and an unreliable judge of "is this
+photographic", which is the question the name suggests.
+
+**What would settle it.** Fit the model on a wide corpus and check it
+still separates real from grain-only; or replace the Gaussian with a
+distance to the *manifold* rather than to a mean. Lee, Pedersen &
+Mumford 2003 found that high-contrast 3x3 natural patches concentrate on
+a 2-D Klein bottle inside the 7-sphere — a distance to that surface
+would be scene-independent by construction, and grain, which spreads
+uniformly over the sphere, could not fake it.
+
+**Keywords.** *NIQE pristine model*, *Klein bottle image patches*,
+*topological data analysis of natural images*.
+
+---
+
+### Problem 10 — approximate search has no coherence in the image axis
+
+**Statement.** PatchMatch works because neighbouring patches have
+neighbouring matches — true along the two spatial axes of a source
+image. The bank has a third axis, *which* source image, and that axis
+has no coherence at all: nothing about matching frame 3 makes frame 4 a
+good guess. Propagation and local random jumps both hold `j` fixed, so
+a query position can only ever reach an image its random initialisation
+handed it or a neighbour passed along.
+
+Resampling the image at the widest search radius patches this cheaply
+and is now in. But it is a workaround for a real structural fact: as the
+bank grows from 12 frames to a few thousand photographs, the fraction of
+images any position ever examines falls toward zero, and the search
+becomes a lottery over sources rather than a search.
+
+**What would settle it.** Give the image axis the structure it lacks —
+cluster the bank so that "nearby image" means something, then propagate
+along that. This is approximate-nearest-neighbour indexing proper
+(HNSW's navigable graph is exactly a learned coherence structure), used
+to *seed* PatchMatch rather than to replace it: a coarse graph search
+for which region of the bank, then PatchMatch for where in it.
+
+**Keywords.** *HNSW*, *inverted file index with product quantisation*,
+*coarse-to-fine ANN seeding*, *coherence in texture synthesis
+(Ashikhmin 2001)*.
+
+---
+
+### Problem 11 — the candidate set must be diverse, not merely near
+
+**This is the result of the round, and it reverses an assumption that
+was never stated because it seemed too obvious to state: that a better
+nearest-neighbour search gives a better picture.** It does not. It gives
+a worse one.
+
+The error-budget sweep. Same anchor, same bank (655k entries), same
+perplexity, same downstream arithmetic; only the search effort varies:
+
+| route | secs | distance ratio | **NSS distance** | L1 vs exact | top-k recall |
+|---|---|---|---|---|---|
+| PatchMatch, 1 pass | 1.7 | 1.433 | **4.441** | 0.0037 | 0.04 |
+| PatchMatch, 2 passes | 1.9 | 1.268 | 4.462 | 0.0032 | 0.12 |
+| PatchMatch, 4 passes | 2.9 | 1.178 | 4.781 | 0.0028 | 0.27 |
+| PatchMatch, 6 passes | 3.7 | 1.150 | 5.220 | 0.0026 | 0.34 |
+| PatchMatch, 10 passes | 5.3 | 1.136 | 5.216 | 0.0025 | 0.39 |
+| exact k-NN | 176.5 | 1.000 | 5.030 | 0 | 1.00 |
+
+Monotone, and large: the worst search produces the best frame. The L1
+column says the pixels barely move at all between routes (0.0025 to
+0.0037 on a 0–1 scale), so the *amount* of change is small; its
+*direction* is the finding.
+
+**The cause is the bank's density, not the search.** Every patch
+position of every source frame is an entry, by design — PatchMatch needs
+neighbours to propagate from. But that means a patch's twelve nearest
+neighbours are largely *each other*: the same spot in the same frame at
+one-pixel offsets. Measured, over 1,500 query positions:
+
+| route | median distance between the 12 chosen source positions | pairs within 3 px | NSS |
+|---|---|---|---|
+| PatchMatch, 1 pass | **135.0 px** | **5.8%** | **4.441** |
+| PatchMatch, 2 passes | 84.7 px | 19.6% | 4.462 |
+| exact k-NN | 52.5 px | 31.5% | 5.030 |
+| PatchMatch, 4 passes | 12.2 px | 33.6% | 4.781 |
+
+At four passes the twelve candidates sit a median of **twelve pixels**
+apart — they are one patch, twelve times. A softmax over twelve copies
+of one patch is an argmax with extra steps, and the overlap-average of a
+tiled argmax has the wrong statistics. PatchMatch's randomness had been
+supplying diversity *by accident*, and improving the search took it
+away.
+
+**The fix, now in `nnf.diversify`.** Search a wider pool, then keep the
+best candidate and each next-best that is at least `sep` pixels from
+everything already kept, within its own image. Greedy selection against
+a minimum separation — the spatial case of maximal marginal relevance,
+and of non-maximum suppression in detection. The search can then be run
+as hard as is useful without the candidate set collapsing.
+
+**What this changes about the architecture.** The perplexity calibration
+was introduced to fix exactly this symptom from the other end: it sets
+the softmax temperature so that `exp(entropy(w))` hits a target
+effective neighbour count, which guarantees the *weights* are spread
+over k candidates. It cannot guarantee the *candidates* are different
+from each other, and this measurement shows that is the binding
+constraint. Effective neighbour count is therefore a necessary and
+insufficient diagnostic, and `nnf.diversify`'s separation statistic
+belongs beside it in every report.
+
+**What the fix recovered, and what it did not.** Measured on the same
+anchor, searching a pool of 3k and thinning to k:
+
+| route | secs | NSS | `hf_ratio` (real footage = 0.125) |
+|---|---|---|---|
+| 1 pass, no diversify | 2.5 | **4.441** | **0.1288** |
+| 6 passes, no diversify | 4.8 | 5.220 | 0.0952 |
+| 6 passes, `sep` 4 | 17.2 | 4.989 | 0.1112 |
+| 6 passes, `sep` 8 | 17.1 | 5.026 | 0.1107 |
+| 6 passes, `sep` 16 | 17.1 | 5.002 | 0.1122 |
+| 6 passes, `sep` 32 | 16.7 | 5.018 | 0.1132 |
+
+Separation moves the six-pass output from 5.220 to about 5.00 and
+`hf_ratio` from 0.0952 back toward natural — the right direction, and
+roughly 30% of the gap to the one-pass result. It does not close it, and
+`sep` barely matters between 4 and 32 pixels.
+
+**The `hf_ratio` column names the mechanism outright.** The better
+search produces a *smoother* image (0.0952 against 0.1288), which looks
+backwards until you see what near-duplicates are: the same patch at
+one-pixel offsets. Averaging a patch with shifted copies of itself **is
+a low-pass filter**. That is not a metaphor for the blur in problem 1,
+it is a second, independent source of it, and it gets worse the better
+the search works.
+
+**Why thinning afterwards cannot close the gap.** `diversify` selects
+from the pool the search returned, and a six-pass search has *already*
+collapsed that pool — 36 candidates drawn from a handful of places.
+Separation can only pick from what is there. Diversity has to be
+enforced **during** the search, inside the per-pass merge, so the k
+candidates carried from pass to pass stay spread. That is the next
+change: `_keep_best` currently drops exact duplicates only, and the
+measurement says it should penalise spatial near-duplicates the same
+way. Doing it there costs nothing extra, because the coordinates are
+already decoded for propagation.
+
+**Still open after that.**
+
+- Roughly 70% of the one-pass advantage remains unexplained even by the
+  blur mechanism above. Something else about a weak search helps, and it
+  is not yet named.
+- What should `sep` be? It is insensitive between 4 and 32 px here,
+  which suggests it is not the binding parameter — but the bank's own
+  autocorrelation length is measurable, and scaling `sep` to it would at
+  least make the choice principled rather than arbitrary.
+- Does the same collapse happen in `synth.PatchIndex`, whose entries are
+  randomly *sampled* rather than dense? Sampling 6,000 of 121,000
+  positions makes near-duplicates much less likely, which may be why the
+  sampled index never showed this — and if so, the dense bank bought
+  propagation at the price of candidate diversity, and the right design
+  is a dense bank for *searching* and a thinned one for *averaging*.
+
+**Keywords.** *determinantal point processes*, *maximal marginal
+relevance*, *diverse k-nearest neighbours*, *non-maximum suppression*,
+*submodular subset selection*.
+
+---
+
+## The one-line version, for anyone researching this
+
+> A training-free sampler whose score comes from nearest-neighbour
+> retrieval over a patch index is **exactly** the score of the
+> kernel-smoothed data distribution, works as a denoiser and as a
+> detail-transfer prior, and gets its global coherence from a procedural
+> render rather than from a learned model. The open problems are: an
+> aggregation that does not blur, a photorealism metric that grain cannot
+> fake, sub-second retrieval, temporal coherence along known flow, and
+> how few photographs the index can contain.
+>
+> Two of those are now closed. The metric is `nss.py`, natural-scene
+> statistics fitted to real photographs, which ranks real above refined
+> above raw above grain-only on held-out frames and cannot be moved by
+> adding noise. The retrieval is `nnf.py`, PatchMatch over a dense
+> coordinate-aware bank, at 1.7 seconds a frame against 176 exact — and
+> the sweep that measured it found that the *approximate* search gives
+> the better picture, because a dense bank's exact nearest neighbours
+> are near-duplicates of one another and leave the softmax nothing to
+> average. Candidate diversity, not candidate proximity, is the
+> quantity that matters.
+
+Of those, **the metric is the blocker** — without it the rest cannot be
+tuned honestly.
