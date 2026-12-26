@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 1916 assertions, 23 suites
+python3 tests/run_all.py                 # 2056 assertions, 24 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -535,6 +535,45 @@ It serialises to JSON, animation included, so an agent can write a comp as
 data, have it checked for microseconds, and only then pay to render it. See
 [FX.md](FX.md).
 
+## Pay for one still, animate it for free
+
+[DIFFUSION.md](DIFFUSION.md) is blunt about the one thing here that cannot be
+engineered: a learned prior over natural images. The answer is not to
+reimplement it but to buy a single still and animate it deterministically.
+`bridge.py` is the door those pixels come through, and it is the only door.
+
+```
+$ skarla bridge gen/swatch.jpg --role material
+gen/swatch.jpg  384x384  as material  -> lighting
+  detail      384x384
+  blockiness  1.35
+  baked light 0.473
+  seam        18.25
+  warning codec: an 8-pixel grid is 1.35x the surrounding detail
+          fix: re-export from the original as PNG
+  error   lighting: lighting is baked in (low-frequency luma spans 0.473)
+          fix: delight() it, or prepare(role='material') which does
+```
+
+Milliseconds, no vision call. Judgement is a function of the **role** — the
+same image asked for as a backdrop comes back with the codec warning only,
+because a backdrop does not care where the light is and a material sample
+cares about nothing else. Four measures exist for imported pixels
+specifically: how much real detail the file carries (a 2048 image may hold
+512 of it), whether it has been through a lossy codec, how much lighting is
+baked in, and whether it will tile.
+
+`import_still()` then points `realism.match` at a frame of your own footage
+so the plate stops reading as foreign, lists everything it did, and writes
+the provenance **into the PNG** as a `tEXt` chunk so it travels with the
+file. Everything else here computes its pixels from a specification;
+imported pixels are the exception, and a project that cannot say which of
+its frames contain somebody else's prior cannot answer the only question
+that matters.
+
+It does **not** detect AI-generated images and does not try. Origin is
+declared, never inferred. See [BRIDGE.md](BRIDGE.md).
+
 ## Faults that are not in any frame
 
 Everything above makes *a shot*. `timeline.py` makes the film: shots in order,
@@ -579,7 +618,7 @@ decode → author → re-encode.
 
 ## Driving it with AI
 
-**MCP** (Claude Desktop, Claude Code, any MCP host) — 17 tools, stdlib only:
+**MCP** (Claude Desktop, Claude Code, any MCP host) — 62 tools, stdlib only:
 
 ```json
 {"mcpServers": {"skarla": {
@@ -613,6 +652,7 @@ preview   live browser player with hot reload
 ingest    decode a video and measure its look
 compare   score a scene against a style profile
 fx        the effects graph: list, check, profile, render
+bridge    measure, judge and import a still you did not compute
 bits      show a media file's binary structure
 info      environment summary
 ```
@@ -642,6 +682,7 @@ skarla/
   key.py       chroma/luma/difference mattes, edge unmix, linear composite
   materials.py fourteen procedural surfaces: albedo, roughness, metal, relief
   fx.py        the effects graph: 26 operators, checked before it is rendered
+  bridge.py    the door foreign pixels come through: measured, judged, recorded
   fast.py      loads the optional Rust core; falls back in silence
   audio.py     synthesis, effects, hand-written RIFF/WAV
   voice.py     speech, exact word timings, visemes, formant synth
@@ -652,7 +693,7 @@ skarla/
   codec/       apng.py  gif.py  ffmpeg.py
 rust/          the optional rasteriser core: no dependencies, not required
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         1916 assertions, no test framework needed
+tests/         2056 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 

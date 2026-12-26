@@ -565,6 +565,86 @@ def cmd_fx(args):
     return 1 if errors else 0
 
 
+def bridge_roles():
+    """The import roles, without importing numpy to build the parser."""
+    return ("layer", "background", "texture", "material", "reference")
+
+
+def cmd_bridge(args):
+    """Measure a still before you build a shot around it, then bring it in."""
+    import json as _json
+
+    from . import bridge
+    if args.roles:
+        for name, what in sorted(bridge.ROLES.items()):
+            print(f"  {name:<12} {what}")
+        return 0
+    if args.ledger and not args.image:
+        led = bridge.Ledger(args.ledger)
+        print(led.report())
+        return 0
+    if not args.image:
+        print("give an image, or --roles, or --ledger DIR to read one back")
+        return 1
+    if args.read_stamp:
+        got = bridge.read_stamp(args.image)
+        if got is None:
+            print(f"{args.image}: no provenance stamp")
+            return 1
+        print(_json.dumps(got, indent=2, sort_keys=True))
+        return 0
+
+    if args.role not in bridge.ROLES:
+        print(f"unknown role {args.role!r}; try `skarla bridge --roles`")
+        return 1
+    if not os.path.exists(args.image):
+        print(f"cannot read {args.image}: no such file")
+        return 1
+
+    # Without --out nothing is written, so the measurement is free to run on
+    # anything: this is the "look before you spend" half of the command.
+    if not args.out and not args.ledger:
+        m = bridge.inspect(args.image)
+        fs = bridge.faults(m, args.role)
+        if args.json:
+            print(_json.dumps({"measured": m,
+                               "faults": [vars(f) for f in fs],
+                               "verdict": bridge.verdict(fs)},
+                              indent=2, sort_keys=True))
+            return 0
+        print(f"{args.image}  {m['width']}x{m['height']}  as {args.role}"
+              f"  -> {bridge.verdict(fs)}")
+        print(f"  detail      {m['honest_width']}x{m['honest_height']}"
+              + ("" if m["honest_scale"] == 1
+                 else f"  (1/{m['honest_scale']} of the pixels carry it)"))
+        print(f"  blockiness  {m['blockiness']:.2f}")
+        print(f"  baked light {m['baked_light']:.3f}")
+        print(f"  seam        {m['seam_energy']:.2f}")
+        print(f"  noise       {m['noise_luma']:.4f} luma")
+        print(f"  clipped     {m['clipped']:.2%}")
+        for f in fs:
+            print(f"  {f}")
+        return 1 if any(f.severity == "error" for f in fs) else 0
+
+    gen = {}
+    if args.generator:
+        try:
+            gen = _json.loads(args.generator)
+        except ValueError:
+            gen = {"model": args.generator}
+    imp = bridge.import_still(
+        args.image, role=args.role, reference=args.reference,
+        generator=gen, licence=args.licence or "", ledger=args.ledger,
+        prepare_it=not args.raw, resize=args.resize, seed=args.seed,
+        budget=args.budget, name=args.name)
+    print(imp.report())
+    if args.out:
+        print(f"\nwrote {imp.save(args.out)}")
+    if args.ledger:
+        print(f"recorded in {args.ledger} as {imp.name!r}")
+    return 0 if imp.ok else 1
+
+
 def cmd_critic(args):
     """Report every measurable fault in a shot, worst first."""
     from . import critic
@@ -938,6 +1018,36 @@ def build_parser():
                      help="override the graph's duration, in seconds")
     fxp.add_argument("--fps", type=float, help="override the graph's frame rate")
     fxp.set_defaults(fn=cmd_fx, attr=None, ss=None)
+
+    br = sub.add_parser("bridge",
+                        help="measure, judge and import a generated still")
+    br.add_argument("image", nargs="?", help="the still to bring in")
+    br.add_argument("--role", default="layer",
+                    help="what it is for: " + ", ".join(sorted(bridge_roles())))
+    br.add_argument("--roles", action="store_true",
+                    help="list the roles and what each one needs")
+    br.add_argument("--reference", metavar="FRAME",
+                    help="a frame from the shot, to match its statistics to")
+    br.add_argument("-o", "--out", metavar="FILE",
+                    help="write the prepared picture, stamped with provenance")
+    br.add_argument("--ledger", metavar="DIR",
+                    help="record it in a project ledger; alone, print one")
+    br.add_argument("--generator", metavar="JSON",
+                    help="where it came from: JSON, or just a model name")
+    br.add_argument("--licence", help="the licence it arrived under")
+    br.add_argument("--name", help="what to call it in the ledger")
+    br.add_argument("--raw", action="store_true",
+                    help="import without preparing it")
+    br.add_argument("--resize", action="store_true",
+                    help="drop it to the size its detail justifies")
+    br.add_argument("--budget", type=int, default=160,
+                    help="evaluations for the reference match")
+    br.add_argument("--seed", type=int, default=0)
+    br.add_argument("--read-stamp", action="store_true",
+                    help="print the provenance already inside a PNG")
+    br.add_argument("--json", action="store_true",
+                    help="measurements and faults as JSON")
+    br.set_defaults(fn=cmd_bridge, attr=None, ss=None)
 
     mt = sub.add_parser("materials", help="the procedural material library")
     mt.add_argument("name", nargs="?", help="one material, in detail")

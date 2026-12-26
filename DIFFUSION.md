@@ -165,15 +165,37 @@ which is the difference between a paragraph and a thousand lines.
 Architecture: `skarla/assets/` with a manifest the MCP layer can enumerate, so
 a model can ask what exists before inventing it.
 
-### 6. Diffusion bridge — roadmap
+### 6. Diffusion bridge — **built**
 
-Make the hybrid above a first-class path: import a generated still, measure
-it, and attach it as a layer, texture or material sample with provenance
-recorded.
+The hybrid above is now a first-class path: `skarla/bridge.py`, and
+[BRIDGE.md](BRIDGE.md) in full. `import_still(path, role=...)` measures a
+generated still, says what is wrong with it *for the role it is being given*,
+matches its statistics to a frame of your own footage, and records where it
+came from.
 
-Architecture: `skarla/bridge.py` — `import_still(path, role=...)` returning an
-asset with its measured palette, grain and SI, so a generated plate can be
-matched to the rest of the scene rather than dropped on top of it.
+Four measures exist for imported pixels specifically, each calibrated against
+a positive and a negative control:
+
+| measure | what it separates | clean | caught |
+|---|---|---|---|
+| `honest_size` | pixels that carry detail from pixels that do not | 1/1 native | 1/8 on content upscaled 8× |
+| `blockiness` | an 8×8 codec grid from ordinary detail | 1.00 | 1.35 on a generated JPEG |
+| `baked_light` | albedo from a photograph of a lit surface | 0.010 | 0.303 |
+| `seam_energy` | a sample that tiles from one that does not | 1.06 | 9.76 |
+
+Judgement is a function of the role, which is the point: baked-in lighting is
+an **error** for a `material`, a **warning** for a `texture` (`delight()` can
+fix it in place) and not mentioned at all for a `background`. A plate with no
+alpha is an error as a `layer` and fine as a backdrop.
+
+Provenance is written **inside** the PNG as a `tEXt` chunk, so it travels with
+the file and `skarla bits` reads it back out, plus a project ledger that
+answers "what in this is not ours" in one page.
+
+**It does not detect AI-generated images, and does not try.** Origin is
+declared, never inferred — see the module docstring and BRIDGE.md, which say
+so first rather than last. An image with no sensor noise and no JPEG history
+is unusual; that is the whole of what anyone can honestly say about it.
 
 ### 7. Timeline / sequencer — **built**
 
@@ -259,4 +281,4 @@ already here, strictly better here, or buildable from classical methods at a
 tiny fraction of the cost. What genuinely requires a learned prior is the
 invention of plausible novel appearance — and the right response to that is not
 to reimplement it, but to buy exactly one still of it and animate that still
-deterministically.
+deterministically. That path is built: [BRIDGE.md](BRIDGE.md).

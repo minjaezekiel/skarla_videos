@@ -1244,6 +1244,110 @@ def t_fx_render(graph=None, output=None, duration=None, fps=None):
     return _txt(g.write(_path(output)))
 
 
+# -- bringing foreign pixels in -------------------------------------------
+@tool("bridge_inspect", "Measure a still you did not compute -- a generated "
+      "image, a photograph, a downloaded plate -- and say whether it is fit "
+      "for the job you want it for. Reports how much real detail it carries "
+      "(a 2048 file may hold 512 of detail), whether it has been through a "
+      "lossy codec, how much lighting is baked into it, whether it will "
+      "tile, and its noise and clipping. Costs milliseconds and no vision "
+      "call. It does NOT and cannot tell you whether an image was "
+      "AI-generated; it reports measurements only.",
+      S(image=STR, role=STR))
+def t_bridge_inspect(image=None, role="layer"):
+    from . import bridge
+    if not image:
+        return _txt("give an image path")
+    if role not in bridge.ROLES:
+        return _txt({"unknown_role": role, "roles": bridge.ROLES})
+    m = bridge.inspect(_path(image))
+    fs = bridge.faults(m, role)
+    return _txt({
+        "role": role, "verdict": bridge.verdict(fs),
+        "ok": not any(f.severity == "error" for f in fs),
+        "measured": m,
+        "faults": [{"key": f.key, "severity": f.severity,
+                    "message": f.message, "fix": f.fix} for f in fs],
+        "note": "the same image is judged differently per role: "
+                + ", ".join(f"{k} ({v})" for k, v in sorted(bridge.ROLES.items())),
+    })
+
+
+@tool("bridge_import", "Bring a still into the project: measure it, judge it "
+      "for its role, match its statistics to your own footage so it does not "
+      "read as foreign, write it out, and record where it came from. Give "
+      "`reference` a frame from the shot it is going into -- that is what "
+      "stops a generated plate giving itself away on noise and black point "
+      "before anyone looks at the content. `generator` is recorded verbatim "
+      "and never guessed; leaving it out shows up in the ledger as an import "
+      "whose origin nobody declared.",
+      S(image=STR, role=STR, reference=STR, output=STR, ledger=STR,
+        generator=OBJ, licence=STR, name=STR, resize=BOOL, prepare=BOOL,
+        seed=INT, budget=INT))
+def t_bridge_import(image=None, role="layer", reference=None, output=None,
+                    ledger=None, generator=None, licence="", name=None,
+                    resize=False, prepare=True, seed=0, budget=160):
+    from . import bridge
+    if not image:
+        return _txt("give an image path")
+    if role not in bridge.ROLES:
+        return _txt({"unknown_role": role, "roles": bridge.ROLES})
+    if isinstance(generator, str):
+        try:
+            generator = json.loads(generator)
+        except ValueError:
+            generator = {"model": generator}
+    imp = bridge.import_still(
+        _path(image), role=role,
+        reference=_path(reference) if reference else None,
+        generator=generator or {}, licence=licence or "",
+        ledger=_path(ledger) if ledger else None,
+        prepare_it=bool(prepare), resize=bool(resize),
+        seed=int(seed), budget=int(budget), name=name)
+    out = {"role": role, "verdict": imp.verdict, "ok": imp.ok,
+           "report": imp.report(),
+           "applied": imp.provenance.operations,
+           "declared_origin": imp.provenance.declared,
+           "faults": [{"key": f.key, "severity": f.severity,
+                       "message": f.message, "fix": f.fix} for f in imp.faults]}
+    if output:
+        out["written"] = imp.save(_path(output))
+        out["provenance_in_file"] = bool(bridge.read_stamp(out["written"]))
+    if ledger:
+        out["recorded_as"] = imp.name
+    return _txt(out)
+
+
+@tool("bridge_ledger", "What in this project is not ours. Lists every "
+      "imported still with its role, size, declared origin and date, and "
+      "names the ones nobody declared an origin for. Everything else in "
+      "skarla computes its pixels from a specification; imported pixels are "
+      "the exception, and this is the record of them.",
+      S(directory=STR))
+def t_bridge_ledger(directory="imports"):
+    from . import bridge
+    led = bridge.Ledger(_path(directory))
+    return _txt({"directory": _path(directory), "count": len(led),
+                 "report": led.report(),
+                 "items": {k: v.compact() for k, v in led.items.items()}})
+
+
+@tool("bridge_provenance", "Read the provenance written inside a PNG. "
+      "import_still writes it into the file as a tEXt chunk, so it travels "
+      "with the picture rather than in a sidecar that gets separated from "
+      "it. Returns null if the file carries none -- which is not evidence "
+      "of anything, only an absence of a declaration.",
+      S(image=STR))
+def t_bridge_provenance(image=None):
+    from . import bridge
+    if not image:
+        return _txt("give a PNG path")
+    got = bridge.read_stamp(_path(image))
+    return _txt({"file": _path(image), "provenance": got,
+                 "note": ("declared by whoever imported it" if got else
+                          "no stamp; nothing can be inferred from that")})
+
+
 # -- composing from assets ------------------------------------------------
 @tool("asset_catalog", "List every parametric asset you can build -- trees, "
       "rocks, ground, buildings, walls, fences, props, human figures -- with "

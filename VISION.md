@@ -78,6 +78,7 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Keying and compositing** | `key.py` | mattes, edge unmixing and a linear-light compositor, because a composite gives itself away at the edge |
 | **Materials** | `materials.py` | fourteen procedural surfaces answering with roughness and metalness, not colour, because gloss is what separates a render from a photograph |
 | **Effects graph** | `fx.py` | 26 operators over linear premultiplied RGBA, still a pure function of time; cycles, dangling inputs and misspelt parameters found before a pixel is computed; static subtrees rendered once |
+| **Diffusion bridge** | `bridge.py` | the one door foreign pixels come through: four measures written for imported stills, judgement that is a function of the role, statistics matched to your own footage, and provenance written inside the PNG — origin declared, never inferred |
 | **The Rust core** | `rust/`, `fast.py` | the visibility pass in a dependency-free crate: optional, deterministic, and tested against the NumPy renderer that remains the reference |
 | **Polygonisation** | `sdf.mesh()` | surface nets from a distance field to triangles: organic form without seams |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
@@ -107,7 +108,7 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Texture synthesis** | `texture.py` | image quilting with minimum-error cuts; 1MP in 5s, deterministic, repetition measured by autocorrelation |
 | **Optical flow** | `flow.py` | pyramidal Lucas-Kanade; interpolation, retiming, and a flicker figure that measures what share of change is motion |
 | **Binary inspector** | `bitstream.py` | MP4 atoms, GIF blocks, PNG chunks + CRC, RIFF, H.264 NALs, hex |
-| **MCP server** | `mcp_server.py` | 58 tools over stdio JSON-RPC, stdlib only |
+| **MCP server** | `mcp_server.py` | 62 tools over stdio JSON-RPC, stdlib only |
 | **Ollama connector** | `ollama_agent.py` | local models drive the same tools, no API cost |
 | Live preview | `server.py` + `web/` | hot reload, scrub, step, thirds grid |
 | CLI | `cli.py` | render, sheet, probe, track, frame, preview, ingest, i2m, camera, preflight, avatar, puppet, key, fx, materials, assets, mesh, edit, critic, compare, bits, info |
@@ -121,8 +122,8 @@ The timeline, long the single biggest gap, is **done** as well — see
 [TIMELINE.md](TIMELINE.md) — along with the composable asset library
 ([ASSETS.md](ASSETS.md)), keying and compositing ([KEY.md](KEY.md)),
 the procedural material library ([MATERIALS.md](MATERIALS.md)), the
-Rust render core ([RUST.md](RUST.md)) and the effects graph
-([FX.md](FX.md)).
+Rust render core ([RUST.md](RUST.md)), the effects graph
+([FX.md](FX.md)) and the diffusion bridge ([BRIDGE.md](BRIDGE.md)).
 
 | # | feature | why | difficulty |
 |---|---|---|---|
@@ -131,8 +132,7 @@ Rust render core ([RUST.md](RUST.md)) and the effects graph
 | 3 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
 | 4 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
 | 5 | **SVG / Lottie import** | designer output becomes a scene | medium |
-| 6 | **Diffusion bridge** | import a generated still, measure it, attach it with provenance — see [DIFFUSION.md](DIFFUSION.md) §6 | medium |
-| 7 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
+| 6 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
 
 ### Known limits of what *is* built
 
@@ -146,6 +146,7 @@ Not roadmap items so much as honest edges on shipped features:
 | **Image→motion** | depth is a heuristic (focus cue + layout prior) refined by the OS subject matte, not a learned monocular depth model |
 | **Puppet / motion** | entirely 2D. Angles transfer, out-of-plane rotation does not |
 | **Effects graph** | every node works at the graph's resolution: no region of interest, no infinite canvas, and no GPU. A 640x360 comp of eleven nodes runs at 243 ms/frame |
+| **Diffusion bridge** | `honest_size` is blind to content with energy at Nyquist and to learned upscaling; `delight` is wrong on surfaces with real low-frequency colour; roughness and normals are not recovered from a photograph, only albedo. Nothing infers origin, so the ledger is exactly as honest as whoever filled it in |
 | **Platform** | subject matte, face landmarks and body pose all go through macOS Vision. The rest is portable; those three are not |
 
 ### Out of scope for own rendering
