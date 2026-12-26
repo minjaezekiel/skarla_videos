@@ -79,6 +79,7 @@ backend-agnostic. That layer is the genuinely novel part.
 | **Materials** | `materials.py` | fourteen procedural surfaces answering with roughness and metalness, not colour, because gloss is what separates a render from a photograph |
 | **Effects graph** | `fx.py` | 26 operators over linear premultiplied RGBA, still a pure function of time; cycles, dangling inputs and misspelt parameters found before a pixel is computed; static subtrees rendered once |
 | **Diffusion bridge** | `bridge.py` | the one door foreign pixels come through: four measures written for imported stills, judgement that is a function of the role, statistics matched to your own footage, and provenance written inside the PNG — origin declared, never inferred |
+| **Inter-frame APNG** | `codec/apng.py` | every frame after the first is only the rectangle that changed: 17-24x smaller on held content, and exactly 1.00x — never worse — on content that genuinely changes everywhere |
 | **The Rust core** | `rust/`, `fast.py` | the visibility pass in a dependency-free crate: optional, deterministic, and tested against the NumPy renderer that remains the reference |
 | **Polygonisation** | `sdf.mesh()` | surface nets from a distance field to triangles: organic form without seams |
 | Contact sheets | `inspect.py` | whole shot as one image — one vision call, not N |
@@ -123,16 +124,16 @@ The timeline, long the single biggest gap, is **done** as well — see
 ([ASSETS.md](ASSETS.md)), keying and compositing ([KEY.md](KEY.md)),
 the procedural material library ([MATERIALS.md](MATERIALS.md)), the
 Rust render core ([RUST.md](RUST.md)), the effects graph
-([FX.md](FX.md)) and the diffusion bridge ([BRIDGE.md](BRIDGE.md)).
+([FX.md](FX.md)), the diffusion bridge ([BRIDGE.md](BRIDGE.md)) and
+inter-frame APNG ([INTERFRAME.md](INTERFRAME.md)).
 
 | # | feature | why | difficulty |
 |---|---|---|---|
 | 1 | **Phoneme forced alignment** | lip sync is a syllable-weighted energy estimate; this replaces it with real phoneme timings | medium |
 | 2 | **Blender backend** | the photoreal tier; author via `bpy`, keep the same verify loop. Blocked on this machine: the installed build is arm64-only | medium |
 | 3 | **Screen-space ambient occlusion** | contact darkening from the existing depth buffer | medium |
-| 4 | **Inter-frame APNG** | emit only changed rectangles; large file-size win | medium |
-| 5 | **SVG / Lottie import** | designer output becomes a scene | medium |
-| 6 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
+| 4 | **SVG / Lottie import** | designer output becomes a scene | medium |
+| 5 | **Bitmap→vector tracing** | ingest a frame, get editable shapes back | hard |
 
 ### Known limits of what *is* built
 
@@ -147,6 +148,7 @@ Not roadmap items so much as honest edges on shipped features:
 | **Puppet / motion** | entirely 2D. Angles transfer, out-of-plane rotation does not |
 | **Effects graph** | every node works at the graph's resolution: no region of interest, no infinite canvas, and no GPU. A 640x360 comp of eleven nodes runs at 243 ms/frame |
 | **Diffusion bridge** | `honest_size` is blind to content with energy at Nyquist and to learned upscaling; `delight` is wrong on surfaces with real low-frequency colour; roughness and normals are not recovered from a photograph, only albedo. Nothing infers origin, so the ledger is exactly as honest as whoever filled it in |
+| **Inter-frame APNG** | a rectangle is all `fcTL` can describe, so change scattered across every row is written whole; comparison is exact, so a per-frame grain pass defeats it almost completely; RGB only |
 | **Platform** | subject matte, face landmarks and body pose all go through macOS Vision. The rest is portable; those three are not |
 
 ### Out of scope for own rendering

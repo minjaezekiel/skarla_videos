@@ -21,9 +21,15 @@ def cmd_render(args):
     frames = s.frames(scale=args.scale)
     os.makedirs(os.path.dirname(os.path.abspath(args.output)) or ".", exist_ok=True)
 
+    apng_stats = None
     if ext in (".apng", ".png") and ext == ".apng":
-        nbytes = codec.write_apng(frames, args.output, fps=s.fps, loops=args.loops,
-                                  level=args.level)
+        from .codec.apng import encode_apng
+        data, apng_stats = encode_apng(
+            frames, fps=s.fps, loops=args.loops, level=args.level,
+            inter=not args.whole_frames, bands=max(1, int(args.bands)))
+        with open(args.output, "wb") as fh:
+            fh.write(data)
+        nbytes = len(data)
         how = "skarla (own PNG chunk writer)"
     elif ext == ".png":
         nbytes = codec.write_png(s.render_frame(args.at_frame or 0, scale=args.scale), args.output)
@@ -43,6 +49,14 @@ def cmd_render(args):
     dt = time.time() - t0
     print(f"wrote {args.output}  {nbytes/1024:.1f} KiB  {s.frame_count} frames  "
           f"{s.width}x{s.height}@{s.fps}  in {dt:.2f}s")
+    if apng_stats and apng_stats["inter"]:
+        k = {kk: v for kk, v in apng_stats["kinds"].items() if v}
+        print(f"  inter-frame: {apng_stats['pixels_saved']:.0%} of the pixels "
+              f"never written  {k}")
+        if apng_stats["sub_frames"] != apng_stats["frames"]:
+            print(f"  {apng_stats['sub_frames']} sub-frames for "
+                  f"{apng_stats['frames']} frames: the extra ones show for no "
+                  f"time and finish drawing the frame they belong to")
     print(f"encoder: {how}")
     return 0
 
@@ -825,6 +839,12 @@ def build_parser():
     r.add_argument("-o", "--output", default="out/render.apng")
     r.add_argument("--scale", type=float, default=1.0)
     r.add_argument("--loops", type=int, default=0, help="0 = forever (gif/apng)")
+    r.add_argument("--whole-frames", action="store_true",
+                   help="apng: write every frame entire, not just what changed")
+    r.add_argument("--bands", type=int, default=1, metavar="N",
+                   help="apng: draw a frame as up to N rectangles. Helps when "
+                        "change is scattered; a decoder counting frames will "
+                        "see more than you wrote")
     r.add_argument("--level", type=int, default=6, help="zlib level for apng")
     r.add_argument("--colors", type=int, default=256, help="gif palette size")
     r.add_argument("--no-dither", action="store_true")

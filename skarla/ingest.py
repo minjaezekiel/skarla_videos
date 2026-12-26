@@ -26,16 +26,46 @@ def _is_pillow_readable(path) -> bool:
     return os.path.splitext(path)[1].lower() in (".gif", ".apng", ".png", ".webp")
 
 
+def _held_indices(im) -> list:
+    """The indices of the frames a player actually holds on.
+
+    An APNG may draw one picture as several sub-frames, each a rectangle of
+    what changed, with a delay of zero on all but the last so the group lands
+    together. Those zero-delay entries are *steps in drawing a frame*, not
+    frames: counting them inflates the frame count and reports a frame rate
+    that was never written. skarla's own writer emits them when asked for
+    `bands > 1`, and so do other encoders, so this is not special-casing our
+    own output.
+
+    If every entry has zero duration -- a still PNG, or a file with no
+    timing at all -- they are all kept, because then the zero means "no
+    timing given" rather than "no time on screen".
+    """
+    durs = []
+    for fr in ImageSequence.Iterator(im):
+        durs.append(float(fr.info.get("duration", 0) or 0))
+    held = [i for i, d in enumerate(durs) if d > 0]
+    return held if held else list(range(len(durs)))
+
+
 def probe_container(path) -> dict:
     """Container facts: size, fps, duration, bitrates. Uses whatever is present."""
     path = os.path.abspath(path)
     if _is_pillow_readable(path):
         im = Image.open(path)
-        n = getattr(im, "n_frames", 1)
-        dur_ms = im.info.get("duration", 40) or 40
+        held = _held_indices(im)
+        n = len(held)
+        total = 0.0
+        im.seek(0)
+        for i, fr in enumerate(ImageSequence.Iterator(im)):
+            total += float(fr.info.get("duration", 0) or 0)
+        if total <= 0:
+            total = n * 40.0
+        dur_ms = total / max(n, 1)
         return {"width": im.width, "height": im.height, "frames": n,
-                "fps": round(1000.0 / dur_ms, 3), "duration": round(n * dur_ms / 1000.0, 3),
-                "source": "pillow", "audio": None}
+                "fps": round(1000.0 / dur_ms, 3),
+                "duration": round(total / 1000.0, 3),
+                "source": "pillow", "audio": None, "held": held}
     if shutil.which("ffprobe"):
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams",
@@ -85,14 +115,17 @@ def decode(path, times=None, count=48, scale=1.0):
     if info["source"] == "pillow":
         im = Image.open(path)
         fps = info["fps"] or 24
-        out = []
-        idxs = [min(info["frames"] - 1, max(0, int(round(t * fps)))) for t in times]
-        want = set(idxs)
+        # `held` maps frame number to the entry that finishes drawing it, so
+        # a sub-framed APNG is read as the animation it is rather than as its
+        # intermediate states. Iterating is what composites them.
+        held = info.get("held") or list(range(info["frames"]))
+        idxs = [min(len(held) - 1, max(0, int(round(t * fps)))) for t in times]
+        want = {held[i] for i in idxs}
         got = {}
         for i, fr in enumerate(ImageSequence.Iterator(im)):
             if i in want:
                 got[i] = fr.convert("RGB").copy()
-        out = [got[i] for i in idxs if i in got]
+        out = [got[held[i]] for i in idxs if held[i] in got]
         return _rescale(out, scale), times, info
 
     if shutil.which("ffmpeg"):

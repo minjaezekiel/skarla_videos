@@ -11,7 +11,7 @@ through Ollama.
 python3 -m pip install skarla            # numpy + pillow, the entire set
 python3 -m skarla info
 python3 -m skarla preview scenes/parallax.py
-python3 tests/run_all.py                 # 2056 assertions, 24 suites
+python3 tests/run_all.py                 # 2132 assertions, 25 suites
 python3 tests/thesis.py                  # the founding claim, tested: 16/16
 ```
 
@@ -597,6 +597,31 @@ shot, a 4-second shot and a 0.8-second dissolve run **6.2 seconds, not 7.0**,
 because a transition overlaps the shot it is leaving rather than being added
 after it. See [TIMELINE.md](TIMELINE.md).
 
+## Writing only what changed
+
+An APNG frame does not have to be the size of the canvas, so every frame
+after the first is written as just the rectangle that changed — dispose
+NONE, blend SOURCE, the rest of the picture left exactly as the frame before
+drew it. It is the default.
+
+| content | whole frames | inter-frame | |
+|---|---|---|---|
+| nothing moving at all | 3,468,877 | 146,113 | **23.7×** |
+| a ball on a static background | 3,438,196 | 192,400 | **17.9×** |
+| full-frame noise | 4,154,341 | 4,154,341 | 1.00× |
+| a camera pan | 3,469,070 | 3,469,070 | 1.00× |
+
+The last two rows matter as much as the first two: a crop restarts zlib with
+no history, so a nearly-full rectangle can compress *worse* than the whole
+frame. Past 90% of the canvas the frame is written whole, and the ratio
+falls to 1.00 rather than below it.
+
+`--bands 4` goes further where change is scattered — a caption at the top
+and a logo at the bottom give one box the height of the frame — by drawing
+a frame as several rectangles with zero delay between them. It is off by
+default because a decoder counting frames sees more than you wrote. See
+[INTERFRAME.md](INTERFRAME.md).
+
 ## Seeing the binary
 
 ```bash
@@ -690,10 +715,10 @@ skarla/
   bitstream.py MP4/GIF/PNG/RIFF/H.264 structure inspection
   tools.py     the agent tool registry
   mcp_server.py / ollama_agent.py     transports
-  codec/       apng.py  gif.py  ffmpeg.py
+  codec/       apng.py (inter-frame)  gif.py  ffmpeg.py
 rust/          the optional rasteriser core: no dependencies, not required
 scenes/        hello, title_card, parallax, bounce, vista3d
-tests/         2056 assertions, no test framework needed
+tests/         2132 assertions, no test framework needed
                thesis.py tests the founding claim itself
 ```
 
