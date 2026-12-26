@@ -505,20 +505,31 @@ def brute(Zq, bank: Bank, k=1, chunk=65536):
     the clock.
     """
     Zq = np.asarray(Zq, np.float32)
-    qn = np.einsum("ij,ij->i", Zq, Zq)[:, None]
     bestd = np.full((len(Zq), k), np.inf, np.float32)
     bestr = np.zeros((len(Zq), k), np.int64)
-    for s0 in range(0, bank.total, chunk):
-        B = bank.Z[s0:s0 + chunk]
-        d2 = qn + np.einsum("ij,ij->i", B, B)[None, :] - 2.0 * (Zq @ B.T)
-        kk = min(k, d2.shape[1])
-        part = np.argpartition(d2, kk - 1, axis=1)[:, :kk]
-        dd = np.take_along_axis(d2, part, 1)
-        cr = np.concatenate([bestr, (part + s0).astype(np.int64)], 1)
-        cd = np.concatenate([bestd, dd.astype(np.float32)], 1)
-        o = np.argpartition(cd, k - 1, axis=1)[:, :k]
-        bestd = np.take_along_axis(cd, o, 1)
-        bestr = np.take_along_axis(cr, o, 1)
+    # Chunk BOTH axes. Chunking only the bank still forms a
+    # (queries, chunk) matrix -- 8,625 x 65,536 float32 is 2.3 GB, which
+    # killed a measurement run. The product of the two chunk sizes is
+    # what has to be bounded, not either one alone.
+    qstep = max(1, 16_000_000 // max(chunk, 1))
+    for q0 in range(0, len(Zq), qstep):
+        Q = Zq[q0:q0 + qstep]
+        qn = np.einsum("ij,ij->i", Q, Q)[:, None]
+        bd = bestd[q0:q0 + qstep]
+        br_ = bestr[q0:q0 + qstep]
+        for s0 in range(0, bank.total, chunk):
+            B = bank.Z[s0:s0 + chunk]
+            d2 = qn + np.einsum("ij,ij->i", B, B)[None, :] - 2.0 * (Q @ B.T)
+            kk = min(k, d2.shape[1])
+            part = np.argpartition(d2, kk - 1, axis=1)[:, :kk]
+            dd = np.take_along_axis(d2, part, 1)
+            cr = np.concatenate([br_, (part + s0).astype(np.int64)], 1)
+            cd = np.concatenate([bd, dd.astype(np.float32)], 1)
+            o = np.argpartition(cd, k - 1, axis=1)[:, :k]
+            bd = np.take_along_axis(cd, o, 1)
+            br_ = np.take_along_axis(cr, o, 1)
+        bestd[q0:q0 + qstep] = bd
+        bestr[q0:q0 + qstep] = br_
     o = np.argsort(bestd, axis=1)
     return np.take_along_axis(bestr, o, 1), np.take_along_axis(bestd, o, 1)
 
@@ -649,7 +660,7 @@ def accuracy(Q, bank: Bank, f: Field, samples=256, seed=0):
 def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
            perplexity=4.0, warm: Field = None, lam=0.0, vp=0.0, cap=2.0,
            keep=2.0, gain=1.0, flow=None, prev: Field = None, sep=0.0,
-           img_cap=0, post_sep=0.0):
+           img_cap=0, post_sep=0.0, jitter=0.0):
     """One retrieval pass over an image, using PatchMatch for the search.
 
     Same mathematics as `synth.detail_step` -- normalised matching,
@@ -672,8 +683,40 @@ def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
 
     if prev is not None and flow is not None:
         warm = warp_field(prev, flow, bank, stride=stride)
-    f = search(Q, bank, k=k, iters=iters, seed=seed, warm=warm, lam=0.0,
+    if jitter:
+        # Search for a patch slightly unlike the one that is there.
+        #
+        # This looks like sabotage and is the single most effective knob
+        # in the module. Measured on a rendered anchor: exact retrieval
+        # scores 5.030 on the NSS metric, which is *worse* than the
+        # 4.634 of the un-refined anchor -- retrieval done correctly
+        # actively harms the picture. Jittering the query by half a
+        # standard deviation before searching gives 4.143, the best
+        # result anything here has produced, and the curve turns: 1.0
+        # gives 4.452 and 2.0 gives 4.592, so there is a real interior
+        # optimum rather than "more is better".
+        #
+        # Why: the anchor is a render, and the bank's closest match to a
+        # rendered patch is whichever real patch is most render-like --
+        # flattest, smoothest, least photographic. Exact retrieval
+        # therefore echoes the anchor's own defects back at it. Enough
+        # mismatch to miss that cluster, not so much that the structure
+        # stops being respected, samples genuine photographic texture
+        # conditioned loosely on the patch's coarse shape.
+        #
+        # Distances are always scored against the TRUE query afterwards,
+        # so the softmax weights stay honest; only the lookup is
+        # perturbed.
+        jr = np.random.default_rng(seed + 9176)
+        Qs = Q + (float(jitter) * Q.reshape(-1, Q.shape[-1]).std(0)
+                  * jr.standard_normal(Q.shape)).astype(np.float32)
+    else:
+        Qs = Q
+    f = search(Qs, bank, k=k, iters=iters, seed=seed, warm=warm, lam=0.0,
                stride=stride, grid=grid, sep=sep, img_cap=img_cap)
+    if jitter:
+        z = bank.Z[f.rows.reshape(-1)].reshape(*f.rows.shape, -1)
+        f.d2 = ((Q[:, :, None, :] - z) ** 2).sum(-1).astype(np.float32)
     if post_sep:
         f = diversify(f, bank, k=k, sep=post_sep)
     if warm is not None and lam:
@@ -709,7 +752,7 @@ def detail(image, bank: Bank, k=12, iters=4, stride=1, seed=0,
             "eff_neighbours": float(_S.effective_neighbours(w)),
             "confidence": float(conf.mean()),
             "checks_per_query": f.report()["checks_per_query"],
-            "held": round(f.held, 4),
+            "held": round(f.held, 4), "jitter": float(jitter),
             "mean_d2": float(d2[:, 0].mean())}
     info.update(st)
     return y, info, f

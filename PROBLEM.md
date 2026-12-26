@@ -756,22 +756,86 @@ remaining true as a description. Near-duplicate collapse is real, it is
 measurable, it blurs, and removing it recovers perhaps 15% of the gap.
 Something else about a weak search is doing the other 85%.
 
-**The remaining suspect, and it is an uncomfortable one.** The only
-other thing a one-pass search has is *worse matches*. Its patches agree
-less with the anchor, so the detail layer it produces is larger — and
-`hf_ratio` tracks exactly that: 0.1288 for one pass against 0.1074 once
-diversity is fixed at six, where real footage sits at 0.125. The
-suggestion is that the method's benefit may be partly "add plausible
-texture" rather than "find the right texture", and that a good match is
-*too faithful to an anchor that is itself wrong*.
+**The remaining suspect — tested, and confirmed.** The only other thing
+a one-pass search has is *worse matches*. Both of the degradations
+named as the test were run, holding the search at exact k-NN so nothing
+else varied.
 
-If that is so it is not a defect of the search but a statement about
-where the information comes from, and it should be tested directly:
-retrieve with deliberately degraded matches (add noise to the query
-before searching, or take the k-th neighbour rather than the first) and
-see whether output quality follows mismatch monotonically. If it does,
-the honest description of this module changes, and `PROBLEM.md`
-should say so before any paper does.
+*Take the k neighbours starting at rank r instead of rank 0:*
+
+| route | distance ratio | NSS | `hf_ratio` |
+|---|---|---|---|
+| exact, rank 0 | 1.000 | 5.030 | 0.0955 |
+| exact, rank 2 | 1.087 | 5.014 | 0.0960 |
+| exact, rank 4 | 1.149 | **4.519** | 0.0977 |
+| exact, rank 8 | 1.230 | 4.473 | 0.1008 |
+| exact, rank 52 | 1.559 | 4.412 | 0.1057 |
+
+*Jitter the query before searching, by a fraction of its own standard
+deviation, and score the result against the true query afterwards:*
+
+| jitter | distance ratio | NSS | `hf_ratio` |
+|---|---|---|---|
+| 0.0 | 1.000 | 5.030 | 0.0955 |
+| 0.25 | 1.683 | 4.917 | 0.0966 |
+| **0.5** | 3.777 | **4.143** | 0.1026 |
+| 1.0 | 9.605 | 4.452 | 0.1218 |
+| 2.0 | 21.565 | 4.592 | 0.1647 |
+| 4.0 | 30.622 | 4.526 | 0.1874 |
+
+Three things to take from this, in order of how much they change.
+
+**One. Exact retrieval is worse than no retrieval.** The un-refined
+anchor scores 4.634; refining it with exact nearest neighbours gives
+**5.030**. Retrieval done correctly actively damages the picture. Every
+earlier result in this document that compared approximate against exact
+was measuring the wrong contrast.
+
+**Two. There is a real interior optimum.** Jitter 0.5 gives **4.143**,
+the best figure anything in this module has produced — better than
+one-pass PatchMatch's 4.441, better than rank 52's 4.412. And the curve
+turns: 1.0 is worse, 2.0 worse again. So mismatch is not "noise helps",
+it is a quantity with a right value, which makes it a control variable
+rather than an accident. It is now `nnf.detail(..., jitter=)`.
+
+**Three. `hf_ratio` is confirmed not to be the objective.** It rises
+monotonically across the whole jitter range, straight past real
+footage's 0.125 to 0.1874, while NSS turns at 0.5. Problem 8 said detail
+was the wrong control variable; this shows spectral energy is the wrong
+*target* as well. Only the full distributional distance tracks quality.
+
+**Why it happens.** The anchor is a render. The bank's closest match to
+a rendered patch is whichever real patch is most render-*like* —
+flattest, smoothest, least photographic — so exact retrieval finds the
+bank's own worst photographs and echoes the anchor's defects back at it.
+Enough mismatch to miss that cluster, and the retrieval samples genuine
+photographic micro-texture conditioned loosely on the patch's coarse
+structure. Too much, and the coarse structure stops being respected.
+
+**So the honest description of this module changes**, and it should be
+stated plainly before it is stated anywhere else: *this is not finding
+the matching texture for a patch. It is sampling plausible photographic
+texture, conditioned loosely on the patch's coarse structure.* Nearest
+neighbour is the sampling mechanism, not the goal, and on rendered
+anchors exact nearest-neighbour search is **anti-aligned** with the
+objective.
+
+**What follows for the rest of the brief.**
+
+- Problem 3's remaining work mostly evaporates. There is no reason to
+  build a tighter search; one cheap pass plus a jitter term beats exact
+  retrieval by a wide margin and costs 1.7 seconds against 176.
+- Problem 11's diversity machinery is kept but demoted. It is real and
+  worth ~15%; mismatch is worth the rest.
+- A better question than "how do I search faster" is **"what exactly
+  should the query be perturbed toward?"** Gaussian jitter in the PCA
+  basis is the crudest possible choice and it already wins. Perturbing
+  along the directions in which the render's statistics differ from the
+  bank's — which is computable, since both covariances are in hand —
+  should beat it.
+
+**Keywords.** *stochastic retrieval*, *query expansion*, *exemplar
+sampling versus nearest neighbour*, *domain gap in patch matching*.
 
 **One thing that definitely does not help.** Capping how many of the k
 may come from one source image (`img_cap`) made it worse, 5.406, and

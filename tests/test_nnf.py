@@ -268,6 +268,43 @@ yd, idf, _ = nnf.detail(q, bank, k=8, iters=6, stride=2, sep=16.0, keep=2.0)
 check("detail() accepts a separation and still returns an image",
       yd.shape == q.shape and 0.0 <= float(yd.min()) <= float(yd.max()) <= 1.0)
 
+print("\ndeliberate mismatch, which is the most effective knob here")
+# Searching for a patch slightly unlike the one present beats searching
+# for the right one, on a rendered anchor. These pin the mechanics: the
+# lookup is perturbed, the scoring is not.
+y0, i0, f0j = nnf.detail(q, bank, k=8, iters=2, stride=2, keep=2.0, seed=0,
+                         jitter=0.0)
+y1, i1, f1j = nnf.detail(q, bank, k=8, iters=2, stride=2, keep=2.0, seed=0,
+                         jitter=0.5)
+check("jitter changes which patches are retrieved",
+      not np.array_equal(f0j.rows, f1j.rows))
+check("and finds worse matches, by construction",
+      i1["mean_d2"] > i0["mean_d2"],
+      f"{i0['mean_d2']:.2f} -> {i1['mean_d2']:.2f}")
+check("more jitter, worse matches, monotonically",
+      (lambda a, b, c: a < b < c)(
+          i0["mean_d2"],
+          nnf.detail(q, bank, k=8, iters=2, stride=2, keep=2.0, seed=0,
+                     jitter=0.5)[1]["mean_d2"],
+          nnf.detail(q, bank, k=8, iters=2, stride=2, keep=2.0, seed=0,
+                     jitter=2.0)[1]["mean_d2"]))
+# The crucial invariant: distances must be scored against the TRUE query,
+# never the jittered one, or the softmax weights are weights on a
+# question nobody asked.
+zt = bank.Z[f1j.rows.reshape(-1)].reshape(*f1j.rows.shape, -1)
+Qt = bank.project(S.patches_of(q, bank.patch, 2)[0])[0].reshape(
+    f1j.rows.shape[0], f1j.rows.shape[1], -1)
+true_d2 = ((Qt[:, :, None, :] - zt) ** 2).sum(-1)
+check("distances are scored against the true query, not the jittered one",
+      float(np.abs(f1j.d2 - true_d2).max()) < 1e-2,
+      f"max diff {float(np.abs(f1j.d2 - true_d2).max()):.3e}")
+check("the weighting stays calibrated under jitter",
+      abs(i1["eff_neighbours"] - 4.0) < 0.2, str(i1["eff_neighbours"]))
+check("and it is recorded in the report", i1["jitter"] == 0.5)
+check("jitter zero is exactly the unjittered path",
+      np.array_equal(nnf.detail(q, bank, k=8, iters=2, stride=2, keep=2.0,
+                                seed=0, jitter=0.0)[2].rows, f0j.rows))
+
 print("\ntemporal coherence: the same frame twice must look the same twice")
 # This is the shimmer test. Nothing moved, so nothing should change. A
 # cold search re-randomises and lands on different-but-equally-good
