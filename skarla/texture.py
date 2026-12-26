@@ -247,18 +247,37 @@ def tileable(sample, size: int = 256, patch: int = 48, seed: int = 0,
              **kw) -> Image.Image:
     """Synthesise a texture that tiles seamlessly with itself.
 
-    Done by synthesising oversize, then cross-fading the wrap-around margin so
-    opposite edges meet. The margin is a quarter of the tile, which is enough
-    for the seam to land inside matching structure.
+    Done by synthesising oversize, then folding the overhang back onto the
+    opposite edge. The margin is a quarter of the tile, which is enough for the
+    seam to land inside matching structure.
+
+    The fold is what makes it tile, and the direction matters. With `big` of
+    side N+m, row N-1 of the tile is big[N-1] and the row that genuinely
+    follows it is big[N] -- they were synthesised adjacent, so they already
+    agree. Writing big[N] over row 0 therefore makes the wrap continuous; the
+    ramp then carries row 0 back to big[m-1] over the margin, so the interior
+    is reached without a step. Cross-fading the *last* m rows toward big[N:]
+    instead -- the obvious-looking version -- blends toward content that never
+    touches row 0, and leaves the wrap seam exactly where it was.
+
+    The vertical fold is done across the oversize array's *full* width before
+    the tile is cut, not just the part that survives. Folding the cut tile
+    instead leaves the top-left corner wrong: the horizontal fold would then
+    write the right-hand overhang over rows the vertical fold had already
+    fixed, and that overhang has not been folded, so the top edge stops
+    wrapping for the first m columns. Measured on a photographic swatch, that
+    corner alone carried a wrap error of 0.25 against 0.045 for the rest of
+    the same edge.
     """
     m = max(8, size // 4)
     big = quilt(sample, size + m, size + m, patch=patch, seed=seed, **kw)
     a = np.asarray(big, np.float32) / 255.0
-    out = a[:size, :size].copy()
     r = np.linspace(0.0, 1.0, m, dtype=np.float32)[:, None, None]
-    out[-m:, :] = out[-m:, :] * (1 - r) + a[size:size + m, :size] * r
+    b = a.copy()
+    b[:m, :] = a[size:size + m, :] * (1 - r) + a[:m, :] * r
+    out = b[:size, :size].copy()
     r2 = np.linspace(0.0, 1.0, m, dtype=np.float32)[None, :, None]
-    out[:, -m:] = out[:, -m:] * (1 - r2) + a[:size, size:size + m] * r2
+    out[:, :m] = b[:size, size:size + m] * (1 - r2) + out[:, :m] * r2
     return Image.fromarray(np.clip(out * 255, 0, 255).astype(np.uint8))
 
 

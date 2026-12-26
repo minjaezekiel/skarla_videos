@@ -169,14 +169,29 @@ check("synthesize() takes a (w, h) tuple",
 print("\ntileable output")
 tl = T.tileable(SAMPLE, size=128, patch=32, seed=2)
 check("tileable returns a square of the requested size", tl.size == (128, 128))
-a = np.asarray(tl, np.float32) / 255.0
-seam_v = float(np.abs(a[0, :] - a[-1, :]).mean())
-seam_h = float(np.abs(a[:, 0] - a[:, -1]).mean())
-inner_v = float(np.abs(a[64, :] - a[65, :]).mean())
-check("the top and bottom edges meet about as closely as neighbouring rows do",
-      seam_v < inner_v * 4 + 0.02, f"seam {seam_v:.4f} vs inner {inner_v:.4f}")
-check("the left and right edges meet too",
-      seam_h < inner_v * 4 + 0.02, f"seam {seam_h:.4f}")
+
+# The control is the *mean* step between neighbouring rows, not one arbitrary
+# row: a single row's step swings by 40% here, and a tolerance loose enough to
+# absorb that swing is loose enough to pass a tile that does not wrap at all.
+# Several seeds, because a seam bug is a property of the construction, and one
+# lucky seed hides it. Measured: a correct fold lands at 0.97-1.07x -- the
+# wrap is indistinguishable from the interior, which is what seamless means.
+# Two earlier versions fail this on every seed: cross-fading the last rows
+# toward content that never touches row 0 runs 2.4-3.8x, and folding the cut
+# tile rather than the oversize array leaves a bad corner at 1.1-3.3x.
+for _seed in (0, 1, 2, 3, 4):
+    a = np.asarray(T.tileable(SAMPLE, size=128, patch=32, seed=_seed),
+                   np.float32) / 255.0
+    inner = float(np.mean([np.abs(a[r, :] - a[r + 1, :]).mean()
+                           for r in range(1, a.shape[0] - 1)]))
+    seam_v = float(np.abs(a[0, :] - a[-1, :]).mean())
+    seam_h = float(np.abs(a[:, 0] - a[:, -1]).mean())
+    check(f"seed {_seed}: top and bottom wrap as closely as rows meet inside",
+          seam_v < inner * 1.5,
+          f"seam {seam_v:.4f} vs inner {inner:.4f} ({seam_v / inner:.2f}x)")
+    check(f"seed {_seed}: left and right wrap too",
+          seam_h < inner * 1.5,
+          f"seam {seam_h:.4f} vs inner {inner:.4f} ({seam_h / inner:.2f}x)")
 
 print("\ntexture transfer")
 gy, gx = np.mgrid[0:96, 0:96].astype(np.float32)
